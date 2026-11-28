@@ -8,7 +8,7 @@
 //!   **never** over `/evaluate`;
 //! * card values appear in `/type` bodies and nowhere else;
 //! * masking (`/evaluate`, selectors only) strictly precedes the screenshot;
-//! * containment uses `location.replace('about:blank')` via `/evaluate`;
+//! * blanking the tab uses `location.replace('about:blank')` via `/evaluate`;
 //! * `navigate` refuses `about:blank` without a request;
 //! * a hostile agent-supplied selector cannot escape the mask expression.
 //!
@@ -180,7 +180,7 @@ async fn evaluate(
     fake.record("POST", path, body);
 
     // The settle probe asks a yes/no question; everything else is either
-    // masking (returns a count) or containment (returns a marker).
+    // masking (returns a count) or the blank-out (returns a marker).
     if expression.contains("readyState") {
         let ready = fake.next_settle();
         return Json(json!({ "ok": true, "result": ready })).into_response();
@@ -367,7 +367,7 @@ async fn card_values_appear_only_in_type_bodies() -> TestResult<()> {
     engine
         .capture_masked_result(PaymentId::new(), TAB, &fields())
         .await?;
-    engine.contain_tab(PaymentId::new(), TAB).await?;
+    engine.navigate_to_blank(PaymentId::new(), TAB).await?;
 
     let requests = fake.requests();
     let mut typed = 0;
@@ -481,16 +481,16 @@ async fn hostile_selector_cannot_escape_the_mask_expression() -> TestResult<()> 
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn containment_expression_is_digit_free_and_uses_location_replace() -> TestResult<()> {
+async fn blank_navigation_expression_is_digit_free_and_uses_location_replace() -> TestResult<()> {
     let fake = Arc::new(Fake::default());
     let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
 
-    engine.contain_tab(PaymentId::new(), TAB).await?;
+    engine.navigate_to_blank(PaymentId::new(), TAB).await?;
 
     assert_eq!(
         fake.count_route("POST /tabs/:id/navigate"),
         0,
-        "containment never uses /navigate"
+        "the blank-out never uses /navigate"
     );
     let expression = fake
         .requests()
@@ -501,7 +501,7 @@ async fn containment_expression_is_digit_free_and_uses_location_replace() -> Tes
         .to_string();
     assert!(
         expression.contains("location.replace('about:blank')"),
-        "containment replaces the location with about:blank: {expression}"
+        "the blank-out replaces the location with about:blank: {expression}"
     );
     Ok(())
 }

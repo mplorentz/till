@@ -405,7 +405,7 @@ impl PaymentEngine {
                 // spec §7: after a terminal outcome the tab is released to the
                 // agent only as `about:blank`, so card values cannot be read
                 // back out of the page.
-                self.spawn_containment(payment_id, &stored.tab_id);
+                self.spawn_navigate_to_blank(payment_id, &stored.tab_id);
                 Ok(DecisionResult::Applied)
             }
             Err(StoreError::Conflict { .. } | StoreError::Illegal(_)) => {
@@ -567,8 +567,12 @@ impl PaymentEngine {
                         let camofox = Arc::clone(&self.inner.camofox);
                         let tab_id = stored.tab_id.clone();
                         handle.spawn(async move {
-                            if camofox.contain_tab(payment_id, &tab_id).await.is_err() {
-                                eprintln!("broker: containment for {payment_id} failed");
+                            if camofox
+                                .navigate_to_blank(payment_id, &tab_id)
+                                .await
+                                .is_err()
+                            {
+                                eprintln!("broker: navigate-to-blank for {payment_id} failed");
                             }
                         });
                     }
@@ -689,7 +693,7 @@ impl PaymentEngine {
             );
             // A partially typed form still holds card values: contain the tab
             // before the agent gets it back (spec §7 structural property).
-            self.spawn_containment(payment_id, &stored.tab_id);
+            self.spawn_navigate_to_blank(payment_id, &stored.tab_id);
             return;
         }
 
@@ -723,7 +727,7 @@ impl PaymentEngine {
             );
             // A tab that still holds card values must not be handed back to the
             // agent, whatever the outcome (spec §7).
-            self.spawn_containment(payment_id, &stored.tab_id);
+            self.spawn_navigate_to_blank(payment_id, &stored.tab_id);
             return;
         }
 
@@ -785,15 +789,20 @@ impl PaymentEngine {
         }
     }
 
-    /// Best-effort `about:blank` containment after a terminal shape we can still
-    /// reach (spec §7). Fire-and-forget, like the hold timer: a dead tab must
-    /// never fail a settled payment.
-    fn spawn_containment(&self, payment_id: PaymentId, tab_id: &str) {
+    /// Best-effort blank-out after a terminal shape we can still reach
+    /// (spec §7): wipe the card-bearing checkout page off the tab by
+    /// navigating it to `about:blank`. Fire-and-forget, like the hold
+    /// timer: a dead tab must never fail a settled payment.
+    fn spawn_navigate_to_blank(&self, payment_id: PaymentId, tab_id: &str) {
         let camofox = Arc::clone(&self.inner.camofox);
         let tab_id = tab_id.to_string();
         tokio::spawn(async move {
-            if camofox.contain_tab(payment_id, &tab_id).await.is_err() {
-                eprintln!("broker: containment for {payment_id} failed");
+            if camofox
+                .navigate_to_blank(payment_id, &tab_id)
+                .await
+                .is_err()
+            {
+                eprintln!("broker: navigate-to-blank for {payment_id} failed");
             }
         });
     }

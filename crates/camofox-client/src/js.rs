@@ -8,7 +8,8 @@
 //! need no card digits at all:
 //!
 //! * clearing/masking the payment fields before the result screenshot, and
-//! * `about:blank` containment (which `/navigate` refuses — spike finding B).
+//! * blanking the tab — `location.replace('about:blank')` (which `/navigate`
+//!   refuses — spike finding B).
 //!
 //! [`DigitFreeExpression`] has a private field and no public constructor, so
 //! the fill path — the only code that holds card values — **cannot build one**.
@@ -102,7 +103,7 @@ pub fn settle_probe() -> DigitFreeExpression {
 /// `POST /tabs/:id/navigate` rejects `about:blank` (spike finding B), so this
 /// is the one navigation that must go through `evaluate`.
 #[must_use]
-pub fn contain_about_blank() -> DigitFreeExpression {
+pub fn navigate_to_blank() -> DigitFreeExpression {
     DigitFreeExpression::new(
         "(() => { location.replace('about:blank'); return 'contained'; })()".to_string(),
     )
@@ -110,7 +111,7 @@ pub fn contain_about_blank() -> DigitFreeExpression {
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_fields, contain_about_blank, settle_probe};
+    use super::{clear_fields, navigate_to_blank, settle_probe};
 
     /// Synthetic card values are built at runtime, never written in source
     /// (`script/no-card-digits`, US-14).
@@ -186,8 +187,8 @@ mod tests {
     /// Containment must use `location.replace` — `/navigate` rejects
     /// `about:blank` (spike finding B).
     #[test]
-    fn containment_uses_location_replace() {
-        let source = contain_about_blank();
+    fn blank_navigation_uses_location_replace() {
+        let source = navigate_to_blank();
         assert!(source.as_str().contains("location.replace('about:blank')"));
     }
 

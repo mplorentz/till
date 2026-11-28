@@ -10,7 +10,7 @@
 //!   to the Discord gateway, till-q1k);
 //! * a capture failure cannot un-prove a click that already landed;
 //! * a fill failure never clicks and never captures;
-//! * containment runs exactly once per settled payment, and never before;
+//! * blank-out runs exactly once per settled payment, and never before;
 //! * a restart never re-fills or re-clicks a latched payment ("exactly one
 //!   submit per payment, including across broker restarts" — SPEC §9).
 
@@ -130,7 +130,7 @@ impl CamofoxPort for Driver {
         Box::pin(async move { if fails { Err(PortError) } else { Ok(png()) } })
     }
 
-    fn contain_tab<'a>(
+    fn navigate_to_blank<'a>(
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,
@@ -223,7 +223,7 @@ impl Harness {
         Err(format!("expected {want:?}, still {actual:?}").into())
     }
 
-    async fn await_containments(&self, want: usize) -> usize {
+    async fn await_blank_outs(&self, want: usize) -> usize {
         for _ in 0..500 {
             let seen = self.driver.count(Call::Contain);
             if seen >= want {
@@ -372,7 +372,7 @@ async fn result_artifact_written_keyed_by_payment_id_after_submit() -> TestResul
     );
     assert!(
         !calls.contains(&Call::Contain),
-        "containment waits for the terminal outcome"
+        "the blank-out waits for the terminal outcome"
     );
     Ok(())
 }
@@ -435,7 +435,7 @@ async fn fill_failure_aborts_before_submit_and_writes_nothing() -> TestResult<()
     );
     // A partially typed form still holds card values: the tab is contained.
     assert_eq!(
-        harness.await_containments(1).await,
+        harness.await_blank_outs(1).await,
         1,
         "an aborted fill contains its tab"
     );
@@ -467,7 +467,7 @@ async fn click_failure_is_ambiguous_never_retried() -> TestResult<()> {
         "a payment we cannot prove landed is not captured"
     );
     assert_eq!(
-        harness.await_containments(1).await,
+        harness.await_blank_outs(1).await,
         1,
         "an unconfirmed tab is contained"
     );
@@ -479,7 +479,7 @@ async fn click_failure_is_ambiguous_never_retried() -> TestResult<()> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn containment_runs_exactly_once_after_outcome_click() -> TestResult<()> {
+async fn blank_out_runs_exactly_once_after_outcome_click() -> TestResult<()> {
     let harness = Harness::new("contain", Driver::failing(false, false, false))?;
     let payment_id = harness.create("contain-key")?;
 
@@ -498,7 +498,7 @@ async fn containment_runs_exactly_once_after_outcome_click() -> TestResult<()> {
         .report_outcome(payment_id, Outcome::FailedNoCharge)?;
 
     assert_eq!(
-        harness.await_containments(1).await,
+        harness.await_blank_outs(1).await,
         1,
         "one terminal outcome contains its tab exactly once"
     );
@@ -601,7 +601,7 @@ async fn crash_recovery_contains_the_tab_and_never_replays() -> TestResult<()> {
         "we cannot prove whether the click landed"
     );
     assert_eq!(
-        harness.await_containments(1).await,
+        harness.await_blank_outs(1).await,
         1,
         "the recovered tab is contained"
     );

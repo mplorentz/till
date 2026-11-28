@@ -199,16 +199,16 @@ impl CamofoxPort for CamofoxFillEngine {
         })
     }
 
-    fn contain_tab<'a>(
+    fn navigate_to_blank<'a>(
         &'a self,
         _payment_id: PaymentId,
         tab_id: &'a str,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Box::pin(async move {
             // `/navigate` rejects `about:blank` (spike finding B), so
-            // containment is the one navigation that goes through `evaluate`.
+            // the blank-out is the one navigation that goes through `evaluate`.
             self.client
-                .evaluate_digit_free(tab_id, &js::contain_about_blank())
+                .evaluate_digit_free(tab_id, &js::navigate_to_blank())
                 .await
                 .map_err(port)?;
             Ok(())

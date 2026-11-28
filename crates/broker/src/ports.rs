@@ -121,9 +121,16 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
         fields: &'a [FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>>;
 
-    /// Navigate the tab to `about:blank` so the agent cannot read the page
-    /// back after the payment settles (spec §7 structural property).
-    fn contain_tab<'a>(
+    /// Wipe the payment page off the tab: navigate it to `about:blank`.
+    ///
+    /// After a payment finishes — or dies partway — the checkout page is
+    /// still loaded in the browser and may still be showing the typed card
+    /// values. This replaces it with a blank page, so nothing left on the
+    /// merchant page (script, DOM, live display) can be read or re-submitted
+    /// afterwards. The spec calls this "containment" (§7); mechanically it
+    /// is a `location.replace('about:blank')` through the digit-free
+    /// `evaluate` path, because `/navigate` refuses `about:blank`.
+    fn navigate_to_blank<'a>(
         &'a self,
         payment_id: PaymentId,
         tab_id: &'a str,

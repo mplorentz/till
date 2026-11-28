@@ -6,7 +6,7 @@
 //!   broker uses (`POST /tabs`, `/type`, `/evaluate`, `/click`, `/navigate`,
 //!   `GET /screenshot`), scoped to one `userId`.
 //! * [`fill::CamofoxFillEngine`] — the production [`broker::CamofoxPort`]: the
-//!   supervised fill → submit → settle → mask → capture → contain sequence the
+//!   supervised fill → submit → settle → mask → capture → blank sequence the
 //!   broker's state machine drives (docs/SPEC.md §7).
 //!
 //! # Endpoint facts (verified 2026-11-14, docs/findings/camofox-spike.md)
@@ -22,7 +22,7 @@
 //! - `GET /tabs/:tabId/screenshot` returns raw `image/png`.
 //! - `POST /tabs/:tabId/click`, `/navigate`. `POST /tabs/:tabId/wait` exists but
 //!   is never called (it ignores its selector and can click consent dialogs).
-//! - `/navigate` rejects `about:blank`; containment uses `evaluate`.
+//! - `/navigate` rejects `about:blank`; the blank-out uses `evaluate`.
 //!
 //! # Security rules this crate exists to keep
 //!
@@ -36,12 +36,12 @@
 //!    `evaluate` parameter is a [`js::DigitFreeExpression`], a type with no
 //!    public constructor, so an `evaluate` fill is not expressible.
 //! 3. **`evaluate` carries no card digits** — only field *selectors*, which is
-//!    what masking and containment need (ADR 0005 Decision 2).
+//!    what masking and the blank-out need (ADR 0005 Decision 2).
 //! 4. **One fill operation per payment.** One supervised pass, one `/type` per
 //!    field, no retry (ADR 0005 Decision 2.1).
 //! 5. **Mask before every capture.** The only method that returns pixels clears
 //!    the payment fields first (US-10, AGENTS.md rule 4).
-//! 6. **`about:blank` containment** after the payment settles (SPEC §7).
+//! 6. **Blank the tab**: navigate to `about:blank` after the payment settles, wiping the card-bearing page off the live browser (SPEC §7 calls this "containment").
 //! 7. **Playwright tracing is never enabled** by this client, and must stay
 //!    off for payment tabs: traces write fill values to disk in plaintext
 //!    (spike finding A).

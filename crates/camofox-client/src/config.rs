@@ -12,7 +12,7 @@
 //! fixed only by per-principal auth plus tab leasing upstream (ADR 0005
 //! Tier 2). The baseline mitigations live in this crate: `/type` for the fill
 //! (length-only bus payload on camofox ≥ 1.16), `evaluate` for digit-free
-//! operations only, no tracing, and `about:blank` containment at the end.
+//! operations only, no tracing, and blanking the tab (`about:blank`) at the end.
 //!
 //! # Configuration
 //!

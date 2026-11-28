@@ -214,9 +214,9 @@ impl CamofoxClient {
     /// `POST /tabs/:id/navigate` — go to an `http(s)` URL.
     ///
     /// `about:blank` is refused locally instead of being sent: camofox rejects
-    /// it server-side (spike finding B), and containment must use
-    /// [`crate::js::contain_about_blank`] through `evaluate` anyway. Refusing
-    /// here keeps the one legal containment path the obvious one.
+    /// it server-side (spike finding B), and the blank-out must use
+    /// [`crate::js::navigate_to_blank`] through `evaluate` anyway. Refusing
+    /// here keeps the one legal blank-out path the obvious one.
     ///
     /// # Errors
     ///

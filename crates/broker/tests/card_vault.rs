@@ -116,7 +116,7 @@ impl CamofoxPort for Driver {
         Box::pin(async { Ok(vec![0x89, b'P', b'N', b'G']) })
     }
 
-    fn contain_tab<'a>(
+    fn navigate_to_blank<'a>(
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,

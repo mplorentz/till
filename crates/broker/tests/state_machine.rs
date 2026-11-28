@@ -46,7 +46,7 @@ struct Driver {
     reviews: Mutex<Vec<PaymentId>>,
     settles: Mutex<Vec<PaymentId>>,
     captures: Mutex<Vec<PaymentId>>,
-    containments: Mutex<Vec<PaymentId>>,
+    blank_outs: Mutex<Vec<PaymentId>>,
     capture_png: Mutex<Vec<u8>>,
     fill_fails: AtomicBool,
     click_fails: AtomicBool,
@@ -88,8 +88,8 @@ impl Driver {
         self.reviews.lock().map(|ids| ids.len()).unwrap_or_default()
     }
 
-    fn containments(&self) -> usize {
-        self.containments
+    fn blank_outs(&self) -> usize {
+        self.blank_outs
             .lock()
             .map(|ids| ids.len())
             .unwrap_or_default()
@@ -149,12 +149,12 @@ impl CamofoxPort for Driver {
         Box::pin(async move { Ok(png) })
     }
 
-    fn contain_tab<'a>(
+    fn navigate_to_blank<'a>(
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
     ) -> BoxFuture<'a, Result<(), PortError>> {
-        Self::record(&self.containments, payment_id);
+        Self::record(&self.blank_outs, payment_id);
         Box::pin(async { Ok(()) })
     }
 }
@@ -839,13 +839,13 @@ async fn outcome_buttons_map_to_terminal_states() -> TestResult<()> {
     // card value cannot be read back out of the page. Containment is
     // fire-and-forget, so wait for the spawned tasks.
     for _ in 0..500 {
-        if harness.driver.containments() == 3 {
+        if harness.driver.blank_outs() == 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
-        harness.driver.containments(),
+        harness.driver.blank_outs(),
         3,
         "each terminal outcome contains its tab exactly once"
     );
