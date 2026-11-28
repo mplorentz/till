@@ -27,6 +27,18 @@ use secrecy::SecretString;
 /// Environment variable naming the Camofox base URL.
 pub const URL_ENV_VAR: &str = "TILL_CAMOFOX_URL";
 
+/// Environment variable naming the tab-group `sessionKey` (optional;
+/// defaults to [`DEFAULT_SESSION_KEY`]).
+pub const SESSION_KEY_ENV_VAR: &str = "TILL_CAMOFOX_SESSION_KEY";
+
+/// The default tab group for the broker's payment tabs (spike finding D).
+///
+/// Camofox organises a `userId`'s tabs into groups keyed by `sessionKey`
+/// (the legacy spelling is `listItemId`); `MAX_TABS_PER_SESSION` recycling
+/// happens **per group**. A dedicated group keeps the agent's own tab churn
+/// from recycling the live payment tab.
+pub const DEFAULT_SESSION_KEY: &str = "till-payments";
+
 /// Environment variable naming the `userId` the broker acts as.
 pub const USER_ID_ENV_VAR: &str = "TILL_CAMOFOX_USER_ID";
 
@@ -57,6 +69,7 @@ pub enum ConfigError {
 pub struct CamofoxConfig {
     base_url: String,
     user_id: String,
+    session_key: String,
     access_key: Option<SecretString>,
 }
 
@@ -83,6 +96,7 @@ impl CamofoxConfig {
         Ok(Self {
             base_url: trimmed.trim_end_matches('/').to_string(),
             user_id,
+            session_key: DEFAULT_SESSION_KEY.to_string(),
             access_key: None,
         })
     }
@@ -103,6 +117,12 @@ impl CamofoxConfig {
             .unwrap_or_else(|| DEV_DEFAULT_URL.to_string());
         let user_id = std::env::var(USER_ID_ENV_VAR).unwrap_or_default();
         let mut config = Self::new(url, user_id)?;
+        if let Some(key) = std::env::var(SESSION_KEY_ENV_VAR)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+        {
+            config = config.with_session_key(key);
+        }
         if let Some(key) = std::env::var(ACCESS_KEY_ENV_VAR)
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -117,6 +137,25 @@ impl CamofoxConfig {
     pub fn with_access_key(mut self, key: impl Into<String>) -> Self {
         self.access_key = Some(SecretString::from(key.into()));
         self
+    }
+
+    /// Override the tab-group `sessionKey` (spike finding D). Trims; an
+    /// empty value keeps the default (nothing is silently invented — the
+    /// default is explicit and documented).
+    #[must_use]
+    pub fn with_session_key(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            self.session_key = trimmed.to_string();
+        }
+        self
+    }
+
+    /// The tab group every tab is created in.
+    #[must_use]
+    pub fn session_key(&self) -> &str {
+        &self.session_key
     }
 
     /// The base URL, without a trailing slash.

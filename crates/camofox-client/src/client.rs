@@ -113,6 +113,10 @@ impl CamofoxClient {
     pub async fn create_tab(&self, url: Option<&str>) -> Result<String, CamofoxError> {
         let mut body = json!({
             "userId": self.config.user_id(),
+            // Required by camofox (all versions seen: 1.13.0 and v1.19.0
+            // source) and our isolation lever: the payment tab lives in its
+            // own group so the agent's tab churn cannot recycle it (spike D).
+            "sessionKey": self.config.session_key(),
         });
         if let Some(url) = url {
             body["url"] = json!(url);

@@ -11,7 +11,9 @@
 //!
 //! # Endpoint facts (verified 2026-11-14, docs/findings/camofox-spike.md)
 //!
-//! - Tabs are scoped per `userId`: `POST /tabs` with `{userId, sessionKey?, url?}`.
+//! - Tabs are scoped per `userId`: `POST /tabs` with `{userId, sessionKey, url?}`.
+//!   The `sessionKey` (tab-group key, required — verified against 1.13.0 live
+//!   and v1.19.0 source) defaults to a dedicated payments group (spike D).
 //! - `POST /tabs/:tabId/type` is the **fill primitive**. On camofox ≥ 1.16 its
 //!   plugin-bus payload is length-only (upstream #9436).
 //! - `POST /tabs/:tabId/evaluate` executes JS (100 KB body limit, no server
@@ -61,6 +63,6 @@ pub mod fill;
 pub mod js;
 
 pub use client::{CamofoxClient, CamofoxError, REQUEST_TIMEOUT};
-pub use config::{CamofoxConfig, ConfigError};
+pub use config::{CamofoxConfig, ConfigError, DEFAULT_SESSION_KEY};
 pub use fill::{CamofoxFillEngine, SettleConfig};
 pub use js::DigitFreeExpression;

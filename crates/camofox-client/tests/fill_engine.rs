@@ -258,7 +258,15 @@ fn fields() -> Vec<FieldSpec> {
 }
 
 fn engine(base_url: &str) -> TestResult<(CamofoxFillEngine, CamofoxClient)> {
-    let config = CamofoxConfig::new(base_url, "jamie")?;
+    engine_with_config(base_url, |config| config)
+}
+
+/// [`engine`], with a tweak applied to the config before the client is built.
+fn engine_with_config(
+    base_url: &str,
+    tweak: impl FnOnce(CamofoxConfig) -> CamofoxConfig,
+) -> TestResult<(CamofoxFillEngine, CamofoxClient)> {
+    let config = tweak(CamofoxConfig::new(base_url, "jamie")?);
     let client = CamofoxClient::new(config)?;
     let engine = CamofoxFillEngine::new(client.clone()).with_settle(SettleConfig::new(
         Duration::from_secs(2),
@@ -587,7 +595,33 @@ async fn create_tab_sends_the_configured_user_id() -> TestResult<()> {
         json!("jamie"),
         "the broker acts as the agent's userId (spike Q3)"
     );
+    assert_eq!(
+        body["sessionKey"],
+        json!(camofox_client::DEFAULT_SESSION_KEY),
+        "camofox requires a sessionKey (400 otherwise, verified live on 1.13.0 \
+         and against v1.19.0 source)"
+    );
     assert_eq!(body["url"], json!("https://shop.example/checkout"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_tab_sends_the_configured_session_key() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    let (_engine, client) = engine_with_config(
+        &start(Arc::clone(&fake)).await?,
+        |config| config.with_session_key("custom-tab-group"),
+    )?;
+
+    client.create_tab(None).await?;
+
+    let body = fake
+        .requests()
+        .into_iter()
+        .find(|seen| seen.route() == "POST /tabs")
+        .ok_or("no POST /tabs")?
+        .body;
+    assert_eq!(body["sessionKey"], json!("custom-tab-group"));
     Ok(())
 }
 
