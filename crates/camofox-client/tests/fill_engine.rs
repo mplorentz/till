@@ -608,10 +608,9 @@ async fn create_tab_sends_the_configured_user_id() -> TestResult<()> {
 #[tokio::test]
 async fn create_tab_sends_the_configured_session_key() -> TestResult<()> {
     let fake = Arc::new(Fake::default());
-    let (_engine, client) = engine_with_config(
-        &start(Arc::clone(&fake)).await?,
-        |config| config.with_session_key("custom-tab-group"),
-    )?;
+    let (_engine, client) = engine_with_config(&start(Arc::clone(&fake)).await?, |config| {
+        config.with_session_key("custom-tab-group")
+    })?;
 
     client.create_tab(None).await?;
 
