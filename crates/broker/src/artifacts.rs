@@ -4,9 +4,10 @@
 //! The engine captures and masks screenshots itself
 //! ([`crate::ports::CamofoxPort::capture_masked_result`]) — masking is fused to
 //! capture, so an image that reaches this store has already had the payment
-//! fields cleared. The gateway then reads the file by payment id instead of
-//! receiving pixels over a port, which keeps the two crates coupled by a path
-//! and nothing else.
+//! fields cleared. Both captures land here: the approval-time page (US-6) and
+//! the masked post-submit page (US-10). The gateway then reads a file by
+//! payment id instead of receiving pixels over a port, which keeps the two
+//! crates coupled by a path and nothing else (ADR 0009).
 //!
 //! # Why a directory and not a new port method
 //!
@@ -41,7 +42,9 @@ pub const DEFAULT_ARTIFACTS_DIR: &str = "artifacts";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArtifactKind {
     /// The checkout page shown with the approval request (US-6). No card value
-    /// has been typed at that point; stored here so the gateway has one seam.
+    /// has been typed at that point; the engine captures it at
+    /// approval-request time and the gateway uploads it with the buttons
+    /// (ADR 0009).
     Approval,
     /// The post-submit page the human classifies (US-10), captured after the
     /// payment fields were cleared.

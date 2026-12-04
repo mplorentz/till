@@ -9,3 +9,38 @@ version.workspace = true
 workspace = true
 
 [dependencies]
+# The port traits, the engine the button clicks drive, and the DTOs the
+# messages are built from (`ApprovalRequest`, `ResultReviewRequest`). Same
+# workspace, no new supply chain (ADR 0006: the gateway links `broker` as a
+# library and calls the engine in-process).
+broker = { path = "../broker" }
+# The production `CamofoxPort` the `till-bot` binary hands to the engine. The
+# library below never touches Camofox: captures are the engine's business
+# (ADR 0009), so the gateway only reads finished artifacts off disk.
+camofox-client = { path = "../camofox-client" }
+# The Discord client. ADR 0003 chose serenity, framework-free: this crate only
+# posts component messages and answers interactions, so no `framework`,
+# `standard_framework` or `command_attr`. `default-features = false` with the
+# features named here keeps the surface (and the attack surface) small — see
+# AGENTS.md rule 5 and ADR 0003 for why this dependency is justified at all.
+#
+# ADR 0003 pinned "0.13.x" but recorded that the version was never verified
+# (the spike host had no crates.io access). Verified at implementation time:
+# 0.12.5 is the newest published release and there is no 0.13. This is the
+# recorded deviation — see docs/adr/0009 and the PR body.
+serenity = { version = "0.12.5", default-features = false, features = [
+    "client",
+    "gateway",
+    "model",
+    "rustls_backend",
+] }
+# The agent-facing HTTP API the binary serves beside the gateway (ADR 0004,
+# ADR 0006). `axum` is already the workspace's HTTP server (the broker's
+# router lives behind it), so this adds no new supply chain.
+axum = "0.8"
+# The bot token lives in a zeroizing, redacting wrapper so a `Debug` of the
+# configuration cannot print it (same shape as the camofox access key).
+secrecy = "0.10"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
