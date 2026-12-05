@@ -18,11 +18,11 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use broker::{
-    ApiKeys, AppState, ApprovalRequest, BoxFuture, CamofoxPort, CardCipher, CardRecord, Cart,
-    CartItem, DiscordPort, EngineConfig, EngineError, FieldKind, FieldSpec, FillRequest,
-    NewPayment, OrderReference, Outcome, PaymentEngine, PaymentEvent, PaymentId, PaymentState,
-    PaymentView, PortError, ResultReviewRequest, ScreenshotStore, SqliteStore, StoreError,
-    TransitionEffect,
+    ApiKeys, AppState, ApprovalRequest, ArtifactKind, BoxFuture, CamofoxPort, CardCipher,
+    CardRecord, Cart, CartItem, DiscordPort, EngineConfig, EngineError, FieldKind, FieldSpec,
+    FillRequest, NewPayment, OrderReference, Outcome, PaymentEngine, PaymentEvent, PaymentId,
+    PaymentState, PaymentView, PortError, ResultReviewRequest, ScreenshotStore, SqliteStore,
+    StoreError, TransitionEffect,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -46,10 +46,12 @@ struct Driver {
     reviews: Mutex<Vec<PaymentId>>,
     settles: Mutex<Vec<PaymentId>>,
     captures: Mutex<Vec<PaymentId>>,
+    approval_captures: Mutex<Vec<PaymentId>>,
     blank_outs: Mutex<Vec<PaymentId>>,
     capture_png: Mutex<Vec<u8>>,
     fill_fails: AtomicBool,
     click_fails: AtomicBool,
+    capture_fails: AtomicBool,
 }
 
 impl Driver {
@@ -60,6 +62,17 @@ impl Driver {
 
     fn click_fails(mut self) -> Self {
         self.click_fails = AtomicBool::new(true);
+        self
+    }
+
+    fn capture_fails(mut self) -> Self {
+        self.capture_fails = AtomicBool::new(true);
+        self
+    }
+
+    /// The bytes the capture returns, so an artifact test can read them back.
+    fn capture_png(mut self, png: Vec<u8>) -> Self {
+        self.capture_png = Mutex::new(png);
         self
     }
 
@@ -105,6 +118,24 @@ impl Driver {
             .map(|ids| ids.len())
             .unwrap_or_default()
     }
+
+    /// Approval-time captures (US-6, ADR 0009): taken before any click for the
+    /// payment, i.e. when the approval message is built.
+    fn approval_capture_count(&self) -> usize {
+        self.approval_captures
+            .lock()
+            .map(|ids| ids.len())
+            .unwrap_or_default()
+    }
+
+    /// Whether a submit click has already been recorded for this payment — the
+    /// boundary between the approval capture and the result capture.
+    fn clicked(&self, payment_id: PaymentId) -> bool {
+        self.clicks
+            .lock()
+            .map(|ids| ids.contains(&payment_id))
+            .unwrap_or_default()
+    }
 }
 
 impl CamofoxPort for Driver {
@@ -140,13 +171,22 @@ impl CamofoxPort for Driver {
         _tab_id: &'a str,
         _fields: &'a [FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
-        Self::record(&self.captures, payment_id);
+        // One port method serves both screenshots (ADR 0009). Before the click
+        // it is the approval capture (US-6); after it, the masked result
+        // capture (US-10). Recording them apart is what lets a test say "one
+        // masked result capture" without counting the approval one.
+        if self.clicked(payment_id) {
+            Self::record(&self.captures, payment_id);
+        } else {
+            Self::record(&self.approval_captures, payment_id);
+        }
+        let fails = self.capture_fails.load(Ordering::Relaxed);
         let png = self
             .capture_png
             .lock()
             .map(|bytes| bytes.clone())
             .unwrap_or_default();
-        Box::pin(async move { Ok(png) })
+        Box::pin(async move { if fails { Err(PortError) } else { Ok(png) } })
     }
 
     fn navigate_to_blank<'a>(
@@ -1102,6 +1142,102 @@ async fn store_refuses_a_transition_the_spec_does_not_list() -> TestResult<()> {
         "a refused transition writes nothing"
     );
     assert_eq!(harness.driver.fills(), 0, "nothing could have been filled");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The approval-time screenshot (US-6, ADR 0009)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn approval_capture_is_stored_at_request_time() -> TestResult<()> {
+    // A capture that returns recognisable bytes, so "stored verbatim" is
+    // checkable. Not a real PNG: the store is byte-transparent.
+    let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let harness = Harness::new(
+        "approval-capture",
+        Arc::new(Driver::default().capture_png(png.clone())),
+        EngineConfig::default(),
+    )?;
+
+    let payment_id = harness.create(&request("approval-capture-key")).await?;
+
+    assert_eq!(
+        harness.driver.approval_capture_count(),
+        1,
+        "US-6: the approval message carries a broker-captured screenshot"
+    );
+    assert_eq!(
+        harness.driver.capture_count(),
+        0,
+        "no result capture before the human has approved"
+    );
+    let path = harness.artifacts.path(payment_id, ArtifactKind::Approval);
+    assert_eq!(
+        std::fs::read(&path)?,
+        png,
+        "the approval artifact is keyed by payment id and stored verbatim"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn duplicate_post_does_not_recapture_or_repost() -> TestResult<()> {
+    let harness = Harness::new(
+        "approval-capture-dedupe",
+        Arc::new(Driver::default()),
+        EngineConfig::default(),
+    )?;
+
+    let first = harness.create(&request("approval-dedupe-key")).await?;
+    let (status, second) = harness
+        .post(API_KEY, &request("approval-dedupe-key"))
+        .await?;
+
+    assert_eq!(status, StatusCode::OK, "a dedupe is not a creation");
+    assert_eq!(second["payment_id"], json!(first.to_string()));
+    assert_eq!(
+        harness.driver.approval_capture_count(),
+        1,
+        "a deduped POST must not screenshot the tab again"
+    );
+    assert_eq!(
+        harness.driver.approvals(),
+        1,
+        "a deduped POST must not post a second approval message"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn capture_failure_still_requests_approval() -> TestResult<()> {
+    let harness = Harness::new(
+        "approval-capture-fail",
+        Arc::new(Driver::default().capture_fails()),
+        EngineConfig::default(),
+    )?;
+
+    let payment_id = harness
+        .create(&request("approval-capture-fail-key"))
+        .await?;
+
+    assert_eq!(
+        harness.view(payment_id)?.state,
+        PaymentState::PendingApproval,
+        "a capture failure must not fail the POST (US-6)"
+    );
+    assert_eq!(
+        harness.driver.approvals(),
+        1,
+        "the human still gets buttons, just no picture"
+    );
+    assert!(
+        !harness
+            .artifacts
+            .path(payment_id, ArtifactKind::Approval)
+            .exists(),
+        "no artifact is written when the capture fails"
+    );
     Ok(())
 }
 

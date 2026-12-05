@@ -40,7 +40,12 @@ enum Call {
     Fill,
     Click,
     Settle,
+    /// The masked post-submit capture (US-10) — taken after the click.
     Capture,
+    /// The approval-time capture (US-6, ADR 0009) — taken before any click,
+    /// when the approval message is built. Recorded apart from [`Self::Capture`]
+    /// so "one masked capture per payment" keeps meaning the result one.
+    ApprovalCapture,
     Contain,
 }
 
@@ -125,7 +130,13 @@ impl CamofoxPort for Driver {
         _tab_id: &'a str,
         _fields: &'a [FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
-        self.record(Call::Capture);
+        // One port method serves both screenshots (ADR 0009): before the click
+        // it is the approval capture, after it the masked result capture.
+        if self.count(Call::Click) == 0 {
+            self.record(Call::ApprovalCapture);
+        } else {
+            self.record(Call::Capture);
+        }
         let fails = self.capture_fails.load(Ordering::Relaxed);
         Box::pin(async move { if fails { Err(PortError) } else { Ok(png()) } })
     }

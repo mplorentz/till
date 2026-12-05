@@ -237,6 +237,16 @@ impl PaymentEngine {
             .waiters
             .subscribe(payment_id, PaymentState::PendingApproval);
 
+        // US-6, ADR 0009: the approval message carries a broker-captured
+        // screenshot of the checkout page, taken now — at approval-request
+        // time, not by the agent and not by the gateway. The capture goes
+        // through the same fused mask-then-capture primitive as the result
+        // screenshot, so "cleared before every screenshot that leaves the
+        // broker" (AGENTS.md rule 4) has exactly one call path. Best-effort:
+        // a capture failure must not fail the POST — the human still gets the
+        // buttons, and an unillustrated message is better than none (US-6).
+        self.capture_approval(payment_id, &request).await;
+
         // US-6: ask the gateway to post the approval message. A gateway failure
         // must not fail the POST — the payment exists and its hold timer runs;
         // the human simply will not see a button and the payment will time out.
@@ -260,6 +270,35 @@ impl PaymentEngine {
             payment_id,
             created: true,
         })
+    }
+
+    /// Capture and store the approval-time screenshot (US-6, ADR 0009).
+    ///
+    /// No card value has been typed by the broker at this point — fill is
+    /// post-approval only (AGENTS.md rule 7) — and the fused port method clears
+    /// the payment fields before capturing, so the image that leaves the broker
+    /// carries nothing the human must not see (AGENTS.md rule 4).
+    ///
+    /// Every failure is swallowed and logged without a payload: the approval
+    /// message still goes out, just without a picture.
+    async fn capture_approval(&self, payment_id: PaymentId, request: &NewPayment) {
+        match self
+            .inner
+            .camofox
+            .capture_masked_result(payment_id, &request.tab_id, &request.fields)
+            .await
+        {
+            Ok(png) => {
+                if let Err(error) =
+                    self.inner
+                        .artifacts
+                        .store(payment_id, ArtifactKind::Approval, &png)
+                {
+                    eprintln!("broker: approval artifact for {payment_id} failed: {error}");
+                }
+            }
+            Err(_) => eprintln!("broker: approval capture for {payment_id} failed"),
+        }
     }
 
     /// The human clicked Approve (US-7): authorize the fill and start it.

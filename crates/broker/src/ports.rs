@@ -1,10 +1,19 @@
 //! The two outside worlds, behind traits (spec §2, §7).
 //!
 //! The state machine must be testable without Camofox and without Discord, so
-//! both live behind a trait object here and the only implementations in this
-//! bead are the test driver in `tests/state_machine.rs`. The production
-//! implementations arrive with their own beads (`crates/camofox-client`,
-//! `crates/discord-gw`).
+//! both live behind a trait object here and the test drivers in `tests/` are
+//! the doubles. The production implementations are `crates/camofox-client`
+//! (the [`CamofoxPort`]) and `crates/discord-gw` (the [`DiscordPort`]).
+//!
+//! # Who owns the screenshot (ADR 0008, ADR 0009)
+//!
+//! The **engine** captures: both screenshots — the approval-time checkout page
+//! (US-6) and the masked post-submit page (US-10) — are taken through
+//! [`CamofoxPort::capture_masked_result`], the single method that returns
+//! pixels, and left in the broker's artifact store keyed by payment id. The
+//! **gateway** presents: it reads the file by path and uploads it, so no port
+//! type ever carries an image or a `tab_id` ([`ApprovalRequest`] and
+//! [`ResultReviewRequest`] are ids, cart and display data only).
 //!
 //! # Card data boundary (AGENTS.md rules 6–7, ADR 0002/0005/0007)
 //!
@@ -138,7 +147,10 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
 }
 
 /// The approval message the gateway must post (spec §6, US-6, ADR 0007). Cart,
-/// deadline and the card listing — the screenshot is the gateway's business.
+/// deadline and the card listing. The screenshot is not carried here: the
+/// engine captured it at request time and left it in the artifact store under
+/// [`crate::artifacts::ArtifactKind::Approval`], which the gateway reads by
+/// payment id (ADR 0009).
 #[derive(Debug, Clone, Copy)]
 pub struct ApprovalRequest<'a> {
     /// Which payment the buttons belong to.
@@ -155,7 +167,8 @@ pub struct ApprovalRequest<'a> {
 /// US-10). Payment id + cart only: the engine masks and captures the
 /// screenshot itself ([`CamofoxPort::capture_masked_result`]) and leaves it in
 /// the broker's artifact store, keyed by payment id — the gateway reads it
-/// from there (ADR 0008).
+/// from there (ADR 0008). The same division covers the approval screenshot
+/// (ADR 0009), so neither request type needs a `tab_id`.
 #[derive(Debug, Clone, Copy)]
 pub struct ResultReviewRequest<'a> {
     /// Which payment the outcome buttons belong to.

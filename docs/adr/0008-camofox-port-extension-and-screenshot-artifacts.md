@@ -7,6 +7,8 @@
   rules 2, 3, 4, 5, 6, 7
 - **Amends:** ADR 0005 (Decision 2.1, "one fill operation" — see §Decision 5);
   ADR 0001 (a new artifact directory beside the database, not a schema change)
+- **Amended by:** ADR 0009 — the engine also writes `ArtifactKind::Approval`,
+  so the gateway reads *both* kinds by path and never captures
 - **Supersedes:** none
 
 ## Context
