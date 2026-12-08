@@ -9,3 +9,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 # US-14: card digits must never be committed or printed (ADR 0002).
 ./script/no-card-digits
 cargo test --workspace
+# The Hermes plugin is Python; its tests use stdlib `unittest` only (AGENTS.md
+# rule 5), so CI needs no extra dependency to run them.
+python3 -m unittest discover -s plugin -t .

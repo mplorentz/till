@@ -31,3 +31,6 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace --locked
+
+      - name: Hermes plugin tests
+        run: python3 -m unittest discover -s plugin -t .
