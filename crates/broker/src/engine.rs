@@ -753,7 +753,7 @@ impl PaymentEngine {
         let clicked = self
             .inner
             .camofox
-            .click_submit(payment_id, &stored.tab_id, &stored.submit_selector)
+            .click_submit(payment_id, &stored.tab_id, &stored.submit)
             .await;
 
         if clicked.is_err() {
@@ -783,6 +783,7 @@ impl PaymentEngine {
         // make the payment `ambiguous`. Let the page settle, then clear/mask the
         // payment fields before anything is captured (AGENTS.md rule 4) and
         // leave the masked artifact where the gateway can read it (ADR 0008).
+
         // Every failure below is best-effort and logged without a payload.
         if self
             .inner
@@ -959,18 +960,8 @@ fn validate(agent_id: &str, request: &NewPayment) -> Result<(), EngineError> {
     if request.tab_id.trim().is_empty() {
         return Err(EngineError::Invalid("tab_id must not be empty"));
     }
-    if request.submit_selector.trim().is_empty() {
-        return Err(EngineError::Invalid("submit_selector must not be empty"));
-    }
     if request.fields.is_empty() {
         return Err(EngineError::Invalid("fields must not be empty"));
-    }
-    if request
-        .fields
-        .iter()
-        .any(|field| field.selector.trim().is_empty())
-    {
-        return Err(EngineError::Invalid("field selectors must not be empty"));
     }
     let origin = request.cart.merchant_origin.trim();
     if !(origin.starts_with("https://") || origin.starts_with("http://")) {

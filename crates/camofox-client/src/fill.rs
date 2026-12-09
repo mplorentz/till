@@ -22,7 +22,8 @@
 use std::time::Duration;
 
 use broker::{
-    BoxFuture, CamofoxPort, CardFields, FieldKind, FieldSpec, FillRequest, PaymentId, PortError,
+    BoxFuture, CamofoxPort, CardFields, FieldKind, FieldSpec, FieldTarget, FillRequest, PaymentId,
+    PortError,
 };
 use tokio::time::{Instant, sleep};
 
@@ -104,9 +105,39 @@ fn value_for<'a>(kind: FieldKind, card: &'a CardFields<'a>) -> &'a str {
     }
 }
 
-/// Selectors of every field the broker is allowed to have typed into.
+/// Placeholder typed over a ref-addressed field before the result capture.
+///
+/// `evaluate` only reaches the main frame, so a card field inside a
+/// cross-origin provider iframe cannot be cleared the selector way (ADR 0010).
+/// `/type` replaces a field's content, so typing this fixed literal over the
+/// field masks it in the pixels that leave the broker (US-10, AGENTS.md rule
+/// 4). It is a broker-owned constant, not card data, and on camofox ≥ 1.16 the
+/// `/type` bus payload is length-only — so the mask is bus-clean too.
+pub(crate) const MASK_PLACEHOLDER: &str = "••••••••••••••••";
+
+/// Selectors of every field that is addressed by one.
+///
+/// Ref-addressed fields are deliberately excluded: `evaluate` cannot leave the
+/// main frame, so they are masked through `/type` instead.
 fn selectors(fields: &[FieldSpec]) -> Vec<String> {
-    fields.iter().map(|field| field.selector.clone()).collect()
+    fields
+        .iter()
+        .filter_map(|field| match field {
+            FieldSpec::Selector { selector, .. } => Some(selector.clone()),
+            FieldSpec::Ref { .. } => None,
+        })
+        .collect()
+}
+
+/// The refs of every field that is addressed by one (ADR 0010).
+fn refs(fields: &[FieldSpec]) -> Vec<String> {
+    fields
+        .iter()
+        .filter_map(|field| match field {
+            FieldSpec::Ref { r#ref, .. } => Some(r#ref.clone()),
+            FieldSpec::Selector { .. } => None,
+        })
+        .collect()
 }
 
 fn port(error: CamofoxError) -> PortError {
@@ -127,9 +158,12 @@ impl CamofoxPort for CamofoxFillEngine {
             // so the engine can go `aborted_before_submit` rather than submit a
             // half-typed form (engine.rs `FillFailed`).
             for field in request.fields {
-                let value = value_for(field.field_kind, &card);
+                let value = value_for(field.field_kind(), &card);
+                // A ref target lives inside a provider iframe, where no
+                // main-frame selector reaches (ADR 0010). Same `/type`
+                // endpoint, same one-pass rule.
                 self.client
-                    .type_into(request.tab_id, &field.selector, value)
+                    .type_into(request.tab_id, &field.target(), value)
                     .await
                     .map_err(port)?;
             }
@@ -141,14 +175,9 @@ impl CamofoxPort for CamofoxFillEngine {
         &'a self,
         _payment_id: PaymentId,
         tab_id: &'a str,
-        submit_selector: &'a str,
+        submit: &'a FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
-        Box::pin(async move {
-            self.client
-                .click(tab_id, submit_selector)
-                .await
-                .map_err(port)
-        })
+        Box::pin(async move { self.client.click(tab_id, submit).await.map_err(port) })
     }
 
     fn wait_for_settle<'a>(
@@ -194,6 +223,20 @@ impl CamofoxPort for CamofoxFillEngine {
                 .evaluate_digit_free(tab_id, &clear)
                 .await
                 .map_err(port)?;
+
+            // Ref-addressed fields are inside a provider iframe that
+            // `evaluate` cannot cross, so they are masked with the fill
+            // primitive instead: `/type` replaces the content with a fixed,
+            // digit-free placeholder (ADR 0010). A failure here is tolerated:
+            // after a submit the provider has usually replaced its form, which
+            // means there is nothing left to mask — the `evaluate` clear above
+            // remains mandatory.
+            for r#ref in refs(fields) {
+                let _ = self
+                    .client
+                    .type_into(tab_id, &FieldTarget::Ref(r#ref), MASK_PLACEHOLDER)
+                    .await;
+            }
 
             self.client.screenshot(tab_id).await.map_err(port)
         })

@@ -38,8 +38,9 @@ use std::time::Duration;
 
 use broker::{
     ApprovalRequest, ArtifactKind, BoxFuture, CamofoxPort, CardCipher, CardRecord, Cart, CartItem,
-    DiscordPort, EngineConfig, FieldKind, FieldSpec, NewPayment, Outcome, PaymentEngine, PaymentId,
-    PaymentState, PortError, ResultReviewRequest, ScreenshotStore, SqliteStore,
+    DiscordPort, EngineConfig, FieldKind, FieldSpec, FieldTarget, NewPayment, Outcome,
+    PaymentEngine, PaymentId, PaymentState, PortError, ResultReviewRequest, ScreenshotStore,
+    SqliteStore,
 };
 use camofox_client::{CamofoxClient, CamofoxConfig, CamofoxFillEngine, SettleConfig};
 use mock_checkout::Config as MockConfig;
@@ -155,20 +156,20 @@ fn request(key: &str, tab_id: &str) -> NewPayment {
         // every field is rendered as `<input id="{field_kind}" name="{field_kind}">`,
         // and the pay button is `<button id="submit" type="submit">`).
         fields: vec![
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#card_number".to_string(),
                 field_kind: FieldKind::CardNumber,
             },
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#expiry".to_string(),
                 field_kind: FieldKind::Expiry,
             },
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#cvv".to_string(),
                 field_kind: FieldKind::Cvv,
             },
         ],
-        submit_selector: "#submit".to_string(),
+        submit: FieldTarget::Selector("#submit".to_string()),
     }
 }
 
@@ -322,6 +323,161 @@ async fn stats_proves_exactly_one_submit_including_across_broker_restart() -> Te
 
     // Cleanup: the tab is already contained, but a failure must not leak one.
     let _ = client.navigate(&tab_id, &format!("{site}/")).await;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
+    let _ = std::fs::remove_dir_all(&artifacts_dir);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The provider-iframe acceptance run (ADR 0010, till-55w)
+// ---------------------------------------------------------------------------
+
+/// Serve the same mock-checkout state on two origins.
+///
+/// Two listeners over one `Arc<AppState>` are two *origins* (different ports)
+/// with one submission counter — which is what the fixture needs: the shop page
+/// and the payment provider must not share an origin, and `/stats` must still
+/// prove the button was clicked exactly once.
+async fn start_mock_checkout_two_origins(
+    mode: Mode,
+) -> TestResult<(
+    String,
+    String,
+    Arc<mock_checkout::AppState>,
+    Vec<tokio::task::JoinHandle<()>>,
+)> {
+    let stats_file = temp_path("iframe-stats", ".jsonl");
+    let mut config = MockConfig::new(stats_file);
+    config.default_mode = mode;
+    let state = Arc::new(mock_checkout::AppState::new(config)?);
+
+    let mut origins = Vec::new();
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let app = mock_checkout::router((*state).clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        origins.push(format!("http://{address}"));
+        tasks.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+    }
+    let provider = origins.pop().ok_or("no provider origin")?;
+    let shop = origins.pop().ok_or("no shop origin")?;
+    Ok((shop, provider, state, tasks))
+}
+
+/// A payment whose card fields and pay button all live in the provider iframe.
+///
+/// The refs are the ones camofox's `buildRefs` assigns for this fixture
+/// (`e1` card number, `e2` expiry, `e3` security code, `e4` Authorize), which
+/// is the ordering verified live against the cross-origin fixture. A drift in
+/// that ordering breaks this test, not the product.
+fn iframe_request(key: &str, tab_id: &str) -> NewPayment {
+    NewPayment {
+        idempotency_key: key.to_string(),
+        tab_id: tab_id.to_string(),
+        cart: Cart {
+            merchant_origin: "http://127.0.0.1".to_string(),
+            items: vec![CartItem {
+                name: "Ticket".to_string(),
+                quantity: Some(1),
+                unit_price: Some("42.00".to_string()),
+            }],
+            total: "42.00".to_string(),
+            currency: "USD".to_string(),
+        },
+        fields: vec![
+            FieldSpec::Ref {
+                r#ref: "e1".to_string(),
+                field_kind: FieldKind::CardNumber,
+            },
+            FieldSpec::Ref {
+                r#ref: "e2".to_string(),
+                field_kind: FieldKind::Expiry,
+            },
+            FieldSpec::Ref {
+                r#ref: "e3".to_string(),
+                field_kind: FieldKind::Cvv,
+            },
+        ],
+        submit: FieldTarget::Ref("e4".to_string()),
+    }
+}
+
+/// The whole point of the bead: a fill and a submit that reach fields **inside
+/// a cross-origin provider iframe**, where no main-frame selector can go.
+#[tokio::test]
+#[ignore = "needs a live camofox (>= 1.16) and a browser; run on the test host"]
+async fn iframe_fill_reaches_provider_and_submits_once() -> TestResult<()> {
+    let client = live_client()?;
+    let (shop, provider, mock, tasks) = start_mock_checkout_two_origins(Mode::Success).await?;
+
+    let checkout_url = format!("{shop}/checkout?mode=success&layout=iframe&provider={provider}");
+    let tab_id = client.create_tab(Some(&checkout_url)).await?;
+    // Let the outer page and the cross-origin frame both load.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let path = temp_path("iframe-broker", ".db");
+    let artifacts_dir = temp_path("iframe-artifacts", "");
+    let store = Arc::new(SqliteStore::open(&path)?);
+    let cipher = Arc::new(CardCipher::generate());
+    store.add_card(&cipher, "Test card", &card()?)?;
+    let artifacts = Arc::new(ScreenshotStore::open(&artifacts_dir)?);
+
+    let discord = HarnessDiscord::with_artifacts(Arc::clone(&artifacts));
+    let camofox = Arc::new(
+        CamofoxFillEngine::new(client.clone()).with_settle(SettleConfig::new(
+            Duration::from_secs(15),
+            Duration::from_millis(250),
+        )),
+    );
+    let engine = build_engine(
+        Arc::clone(&store),
+        Arc::clone(&camofox) as Arc<dyn CamofoxPort>,
+        Arc::clone(&discord) as Arc<dyn DiscordPort>,
+        Arc::clone(&cipher),
+        Arc::clone(&artifacts),
+    );
+
+    let payment_id = engine
+        .create_payment(AGENT, iframe_request("iframe-key", &tab_id))
+        .await?
+        .payment_id;
+    engine.approve(payment_id, None)?;
+    await_state(&engine, payment_id, PaymentState::AwaitingResultReview).await?;
+
+    // The provider received the click — the only proof that a ref-addressed
+    // click can reach into the frame at all.
+    assert_eq!(
+        mock.counter().total(),
+        1,
+        "exactly one submission reached the provider iframe"
+    );
+
+    // US-10: the masked capture existed before the human was asked to judge it.
+    assert_eq!(
+        discord.review_saw_artifact(),
+        vec![true],
+        "the result review is only requested once the masked artifact is stored"
+    );
+    let png = std::fs::read(artifacts.path(payment_id, ArtifactKind::Result))?;
+    assert!(
+        png.starts_with(&[0x89, b'P', b'N', b'G']),
+        "the artifact is a PNG"
+    );
+
+    engine.report_outcome(payment_id, Outcome::FailedNoCharge)?;
+
+    // Cleanup: the tab is already contained, but a failure must not leak one.
+    let _ = client.navigate(&tab_id, &format!("{shop}/")).await;
+    for task in tasks {
+        task.abort();
+    }
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);

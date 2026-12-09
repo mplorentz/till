@@ -20,9 +20,9 @@ use axum::http::{Request, StatusCode};
 use broker::{
     ApiKeys, AppState, ApprovalRequest, ArtifactKind, BoxFuture, CamofoxPort, CardCipher,
     CardRecord, Cart, CartItem, DiscordPort, EngineConfig, EngineError, FieldKind, FieldSpec,
-    FillRequest, NewPayment, OrderReference, Outcome, PaymentEngine, PaymentEvent, PaymentId,
-    PaymentState, PaymentView, PortError, ResultReviewRequest, ScreenshotStore, SqliteStore,
-    StoreError, TransitionEffect,
+    FieldTarget, FillRequest, NewPayment, OrderReference, Outcome, PaymentEngine, PaymentEvent,
+    PaymentId, PaymentState, PaymentView, PortError, ResultReviewRequest, ScreenshotStore,
+    SqliteStore, StoreError, TransitionEffect,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -149,7 +149,7 @@ impl CamofoxPort for Driver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _submit_selector: &'a str,
+        _submit: &'a broker::FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Self::record(&self.clicks, payment_id);
         let fails = self.click_fails.load(Ordering::Relaxed);
@@ -169,7 +169,7 @@ impl CamofoxPort for Driver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [FieldSpec],
+        _fields: &'a [broker::FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         // One port method serves both screenshots (ADR 0009). Before the click
         // it is the approval capture (US-6); after it, the masked result
@@ -387,16 +387,16 @@ fn request(idempotency_key: &str) -> NewPayment {
         tab_id: "tab-1".to_string(),
         cart: cart(),
         fields: vec![
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#card".to_string(),
                 field_kind: FieldKind::CardNumber,
             },
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#cvv".to_string(),
                 field_kind: FieldKind::Cvv,
             },
         ],
-        submit_selector: "#pay".to_string(),
+        submit: FieldTarget::Selector("#pay".to_string()),
     }
 }
 

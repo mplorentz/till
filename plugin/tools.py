@@ -37,9 +37,11 @@ CARD_FIELD_KINDS: tuple[str, ...] = (
     "billing_postcode",
 )
 
-#: A ``fields[]`` entry may carry *only* these keys. A ``value`` key is the
-#: thing this plugin must never send (AGENTS.md rule 6).
-_FIELD_KEYS = frozenset({"selector", "field_kind"})
+#: A ``fields[]`` entry may carry *only* these keys (plus ``field_kind``).
+#: ``selector`` addresses a main-frame input; ``ref`` addresses one inside a
+#: provider iframe (ADR 0010). A ``value`` key is the thing this plugin must
+#: never send (AGENTS.md rule 6).
+_FIELD_KEYS = frozenset({"selector", "ref", "field_kind"})
 
 #: ``CartItem`` keys (``crates/broker/src/payment.rs``).
 _CART_ITEM_KEYS = frozenset({"name", "quantity", "unit_price"})
@@ -68,32 +70,48 @@ def build_new_payment(
     cart: Mapping[str, Any],
     tab_id: str,
     fields: Sequence[Mapping[str, Any]],
-    submit_selector: str,
-    idempotency_key: str,
+    submit_selector: str | None = None,
+    idempotency_key: str | None = None,
+    submit_ref: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the ``POST /payments`` body (``NewPayment``, spec §5).
 
     The result has exactly the broker's five keys — ``idempotency_key``,
-    ``tab_id``, ``cart``, ``fields``, ``submit_selector`` — and every ``fields``
-    entry carries only ``selector`` and ``field_kind``.
+    ``tab_id``, ``cart``, ``fields`` — plus ``submit`` as one nested
+    ``{"selector": ...}`` / ``{"ref": ...}`` address (the broker's Either)
+    when the pay button lives inside a provider iframe (ADR 0010). Every
+    ``fields`` entry carries only ``field_kind`` and exactly one of ``selector``
+    or ``ref``.
 
     # Errors
 
     Raises [`ToolInputError`] for a missing/blank argument, an unknown
-    ``field_kind``, or a ``fields`` entry that carries anything besides a
-    selector and a kind.
+    ``field_kind``, a ``fields`` entry that carries anything besides a
+    selector/ref and a kind, or a submit button addressed zero or two ways.
     """
     idempotency_key = _require_text("idempotency_key", idempotency_key)
     tab_id = _require_text("tab_id", tab_id)
-    submit_selector = _require_text("submit_selector", submit_selector)
 
-    return {
+    has_selector = submit_selector not in (None, "")
+    has_ref = submit_ref not in (None, "")
+    if has_selector == has_ref:
+        raise ToolInputError(
+            "`request_payment` needs exactly one of `submit_selector` or `submit_ref`"
+        )
+
+    body: dict[str, Any] = {
         "idempotency_key": idempotency_key,
         "tab_id": tab_id,
         "cart": _normalize_cart(cart),
         "fields": _normalize_fields(fields),
-        "submit_selector": submit_selector,
     }
+    # Wire form: one nested one-key object, {"submit": {"selector": ...}} or
+    # {"submit": {"ref": ...}} — the broker's Either (review, PR #11).
+    if has_selector:
+        body["submit"] = {"selector": _require_text("submit_selector", submit_selector)}
+    else:
+        body["submit"] = {"ref": _require_text("submit_ref", submit_ref)}
+    return body
 
 
 def _require_text(name: str, value: Any) -> str:
@@ -145,10 +163,17 @@ def _normalize_cart(cart: Any) -> dict[str, Any]:
 
 
 def _normalize_fields(fields: Any) -> list[dict[str, str]]:
-    """Validate ``fields`` as selector/kind pairs, and nothing else."""
+    """Validate ``fields`` as selector-or-ref/kind triples, and nothing else.
+
+    Each entry addresses one input exactly once: a main-frame CSS ``selector``,
+    or a Camofox ``ref`` copied from the agent's aria snapshot (`e1` in
+    ``textbox "Card number" [e1]``) when the field lives inside a
+    cross-origin payment-provider iframe (ADR 0010). A ``value`` key is the
+    thing this plugin must never send (AGENTS.md rule 6).
+    """
     if not isinstance(fields, Sequence) or isinstance(fields, (str, bytes)):
         raise ToolInputError(
-            "`fields` must be a list of {selector, field_kind} objects"
+            "`fields` must be a list of {selector | ref, field_kind} objects"
         )
     if not fields:
         raise ToolInputError("`fields` must not be empty")
@@ -157,25 +182,34 @@ def _normalize_fields(fields: Any) -> list[dict[str, str]]:
     for index, spec in enumerate(fields):
         if not isinstance(spec, Mapping):
             raise ToolInputError(
-                f"`fields[{index}]` must be an object with `selector` and `field_kind`"
+                f"`fields[{index}]` must be an object with `field_kind` and "
+                "exactly one of `selector` or `ref`"
             )
         extra = sorted(set(spec) - _FIELD_KEYS)
         if extra:
             raise ToolInputError(
-                f"`fields[{index}]` carries {extra}; the plugin sends selectors only — "
-                "the broker supplies the value (spec §5, §7)"
+                f"`fields[{index}]` carries {extra}; the plugin sends selectors and "
+                "refs only — the broker supplies the value (spec §5, §7)"
             )
         kind = spec.get("field_kind")
         if kind not in CARD_FIELD_KINDS:
             raise ToolInputError(
                 f"`fields[{index}].field_kind` must be one of {list(CARD_FIELD_KINDS)}"
             )
-        normalized.append(
-            {
-                "selector": _require_text(f"fields[{index}].selector", spec.get("selector")),
-                "field_kind": kind,
-            }
-        )
+        entry: dict[str, str] = {"field_kind": kind}
+        has_selector = spec.get("selector") not in (None, "")
+        has_ref = spec.get("ref") not in (None, "")
+        if has_selector == has_ref:
+            raise ToolInputError(
+                f"`fields[{index}]` needs exactly one of `selector` or `ref`"
+            )
+        if has_selector:
+            entry["selector"] = _require_text(
+                f"fields[{index}].selector", spec.get("selector")
+            )
+        else:
+            entry["ref"] = _require_text(f"fields[{index}].ref", spec.get("ref"))
+        normalized.append(entry)
     return normalized
 
 
@@ -195,20 +229,25 @@ class PaymentTools:
         cart: Mapping[str, Any],
         tab_id: str,
         fields: Sequence[Mapping[str, Any]],
-        submit_selector: str,
-        idempotency_key: str,
+        submit_selector: str | None = None,
+        idempotency_key: str | None = None,
+        submit_ref: str | None = None,
     ) -> str:
         """Ask the broker for a payment and return its ``payment_id``.
 
         Returns synchronously: the broker captures a screenshot and posts the
         approval request to the human as soon as it has the cart (US-1, US-6).
         The payment is not submitted until a human clicks Approve (spec §7).
+
+        The pay button is addressed by ``submit_selector`` (main frame) or by
+        ``submit_ref`` (inside a provider iframe) — exactly one.
         """
         body = build_new_payment(
             cart=cart,
             tab_id=tab_id,
             fields=fields,
             submit_selector=submit_selector,
+            submit_ref=submit_ref,
             idempotency_key=idempotency_key,
         )
         created = self._client.create_payment(body)
@@ -246,7 +285,8 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "Ask the till broker to pay for a cart the agent has driven to the "
             "checkout-confirm screen. Returns a payment_id synchronously. A human "
             "approves or declines in Discord, so nothing is filled or submitted "
-            "yet. Supply field selectors only — never card values; the broker "
+            "yet. Supply field selectors (or refs from your aria snapshot for "
+            "fields inside a payment-provider iframe) — never card values; the broker "
             "supplies them after approval."
         ),
         "parameters": {
@@ -282,23 +322,49 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 },
                 "fields": {
                     "type": "array",
-                    "description": "Where each card value goes. Selectors only.",
+                    "description": (
+                        "Where each card value goes. Each entry is a selector "
+                        "(main frame) or a ref from your aria snapshot (inside a "
+                        "payment-provider iframe) — exactly one, never a value."
+                    ),
                     "items": {
                         "type": "object",
                         "properties": {
-                            "selector": {"type": "string"},
+                            "selector": {
+                                "type": "string",
+                                "description": "CSS selector in the main frame.",
+                            },
+                            "ref": {
+                                "type": "string",
+                                "description": (
+                                    "Camofox ref from the aria snapshot, e.g. 'e1' "
+                                    "for `textbox \"Card number\" [e1]`. Use this "
+                                    "when the field is inside a provider iframe."
+                                ),
+                            },
                             "field_kind": {
                                 "type": "string",
                                 "enum": list(CARD_FIELD_KINDS),
                             },
                         },
-                        "required": ["selector", "field_kind"],
+                        "required": ["field_kind"],
                         "additionalProperties": False,
                     },
                 },
                 "submit_selector": {
                     "type": "string",
-                    "description": "The final pay button. Clicked exactly once.",
+                    "description": (
+                        "The final pay button in the main frame. Clicked exactly "
+                        "once. Supply either this or submit_ref."
+                    ),
+                },
+                "submit_ref": {
+                    "type": "string",
+                    "description": (
+                        "The final pay button as a Camofox ref, when it lives "
+                        "inside the payment-provider iframe. Supply either this "
+                        "or submit_selector."
+                    ),
                 },
                 "idempotency_key": {
                     "type": "string",
@@ -312,7 +378,6 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
                 "cart",
                 "tab_id",
                 "fields",
-                "submit_selector",
                 "idempotency_key",
             ],
             "additionalProperties": False,

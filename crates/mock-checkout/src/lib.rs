@@ -12,7 +12,12 @@
 //!
 //! Routes:
 //! - `GET  /checkout?mode=<mode>`                     → the checkout form
+//! - `GET  /checkout?layout=iframe&provider=<origin>` → the same checkout with
+//!   the card fields inside a cross-origin provider iframe (ADR 0010)
 //! - `POST /checkout?mode=<mode>[&token=…]`           → mode-specific result
+//! - `GET  /provider?mode=<mode>`                      → the provider page shown
+//!   inside that iframe (own origin, own `Authorize` button)
+//! - `POST /provider/submit?mode=<mode>`               → provider submission
 //! - `GET  /stats`                                     → `{"total":N,"by_mode":{…}}`
 //! - `GET  /`                                          → redirect to `/checkout`
 //!

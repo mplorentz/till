@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use broker::{
     ApprovalRequest, BoxFuture, CamofoxPort, CardCipher, CardId, CardRecord, Cart, CartItem,
-    DiscordPort, EngineConfig, FieldKind, FieldSpec, FillRequest, NewPayment, PaymentEngine,
-    PaymentEvent, PaymentId, PaymentState, PortError, ResultReviewRequest, ScreenshotStore,
-    SqliteStore, StoreError, TransitionEffect,
+    DiscordPort, EngineConfig, FieldKind, FieldSpec, FieldTarget, FillRequest, NewPayment,
+    PaymentEngine, PaymentEvent, PaymentId, PaymentState, PortError, ResultReviewRequest,
+    ScreenshotStore, SqliteStore, StoreError, TransitionEffect,
 };
 
 type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -90,7 +90,7 @@ impl CamofoxPort for Driver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _submit_selector: &'a str,
+        _submit: &'a broker::FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         if let Ok(mut clicks) = self.clicks.lock() {
             clicks.push(payment_id);
@@ -110,7 +110,7 @@ impl CamofoxPort for Driver {
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [FieldSpec],
+        _fields: &'a [broker::FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         // One PNG signature; this crate's tests never inspect the pixels.
         Box::pin(async { Ok(vec![0x89, b'P', b'N', b'G']) })
@@ -265,11 +265,11 @@ fn request(idempotency_key: &str) -> NewPayment {
             total: "42.00".to_string(),
             currency: "USD".to_string(),
         },
-        fields: vec![FieldSpec {
+        fields: vec![FieldSpec::Selector {
             selector: "#card".to_string(),
             field_kind: FieldKind::CardNumber,
         }],
-        submit_selector: "#pay".to_string(),
+        submit: FieldTarget::Selector("#pay".to_string()),
     }
 }
 

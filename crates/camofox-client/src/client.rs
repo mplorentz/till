@@ -8,7 +8,9 @@
 //! # The rules this module keeps (ADR 0005, AGENTS.md rules 1 and 6)
 //!
 //! * **Card digits leave through one method only.** [`CamofoxClient::type_into`]
-//!   is `pub(crate)`: the fill engine calls it, and nothing else can.
+//!   is `pub(crate)`: the fill engine calls it, and nothing else can. Its ref
+//!   ref form (ADR 0010) is `pub(crate)` for the
+//!   same reason and hits the same endpoint.
 //! * **`evaluate` takes a [`DigitFreeExpression`].** It has no public
 //!   constructor outside [`crate::js`], whose builders embed selectors and no
 //!   values — so the fill path cannot ask for an `evaluate` fill even by
@@ -30,6 +32,7 @@
 
 use std::time::Duration;
 
+use broker::FieldTarget;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
@@ -141,17 +144,24 @@ impl CamofoxClient {
     /// `pub(crate)`: [`crate::fill`] is the only caller, which is what keeps
     /// "card digits leave the broker exactly once, through the fill path"
     /// structural rather than a convention.
+    ///
+    /// A ref target rides the same `/type` endpoint for a field inside a
+    /// cross-origin provider iframe (ADR 0010) — the address is a sum type,
+    /// so there is no both/neither form to get wrong (PR #11 review).
     pub(crate) async fn type_into(
         &self,
         tab_id: &str,
-        selector: &str,
+        target: &FieldTarget,
         text: &str,
     ) -> Result<(), CamofoxError> {
-        let body = json!({
+        let mut body = json!({
             "userId": self.config.user_id(),
-            "selector": selector,
             "text": text,
         });
+        match target {
+            FieldTarget::Ref(r#ref) => body["ref"] = json!(r#ref),
+            FieldTarget::Selector(selector) => body["selector"] = json!(selector),
+        }
         let response = self
             .http
             .post(self.endpoint(&format!("/tabs/{tab_id}/type")))
@@ -191,16 +201,19 @@ impl CamofoxClient {
         value.get("result").cloned().ok_or(CamofoxError::Response)
     }
 
-    /// `POST /tabs/:id/click` — click one element.
+    /// `POST /tabs/:id/click` — click one element, addressed by selector or
+    /// ref (a provider-iframe button, ADR 0010) — one sum-typed address, no
+    /// both/neither form (PR #11 review).
     ///
     /// # Errors
     ///
     /// [`CamofoxError`] on transport failure, refusal, or an unreadable body.
-    pub async fn click(&self, tab_id: &str, selector: &str) -> Result<(), CamofoxError> {
-        let body = json!({
-            "userId": self.config.user_id(),
-            "selector": selector,
-        });
+    pub async fn click(&self, tab_id: &str, target: &FieldTarget) -> Result<(), CamofoxError> {
+        let mut body = json!({"userId": self.config.user_id()});
+        match target {
+            FieldTarget::Ref(r#ref) => body["ref"] = json!(r#ref),
+            FieldTarget::Selector(selector) => body["selector"] = json!(selector),
+        }
         let response = self
             .http
             .post(self.endpoint(&format!("/tabs/{tab_id}/click")))

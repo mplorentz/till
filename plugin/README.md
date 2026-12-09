@@ -2,8 +2,8 @@
 
 A thin Python Hermes plugin (not Rust) exposing three tools as an authenticated
 HTTP client to the till broker. Card values never enter this process: the
-plugin supplies **selectors** and a cart summary, and the broker supplies the
-values after a human approves (docs/SPEC.md §5, §7).
+plugin supplies **selectors or refs** and a cart summary, and the broker
+supplies the values after a human approves (docs/SPEC.md §5, §7).
 
 ## Layout
 
@@ -18,16 +18,21 @@ values after a human approves (docs/SPEC.md §5, §7).
 
 ## Tools (spec §5)
 
-- `request_payment(cart, tab_id, fields, submit_selector, idempotency_key)
-   -> payment_id`
+- `request_payment(cart, tab_id, fields, submit_selector | submit_ref,
+   idempotency_key) -> payment_id`
 - `wait_for_payment(payment_id, timeout_seconds) -> status` — one bounded
   long-poll per call; the agent re-invokes, it never sleeps (D7, ADR 0004)
 - `get_payment(payment_id) -> status` — immediate read, for restart recovery
   (D11)
 
-`fields` entries are `{selector, field_kind}` with
+`fields` entries are `{selector | ref, field_kind}` with
 `field_kind ∈ {card_number, expiry, cvv, cardholder_name, billing_postcode}`.
-Anything else — including a `value` key — is rejected before a request is sent.
+Each entry addresses one input exactly once: a main-frame CSS `selector`, or a
+Camofox `ref` from the agent's aria snapshot (`e1` for
+`textbox "Card number" [e1]`) when the field lives inside a cross-origin
+payment-provider iframe (ADR 0010). `submit_selector` and `submit_ref` are the
+same choice for the pay button. Anything else — including a `value` key — is
+rejected before a request is sent.
 
 ## Skill rules the plugin's instructions must encode (US-3/4/5)
 

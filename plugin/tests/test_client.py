@@ -68,7 +68,6 @@ class FieldSmugglingTest(unittest.TestCase):
             "currency": "AUD",
         },
         "tab_id": "tab-7",
-        "submit_selector": "#pay-now",
         "idempotency_key": "cart-42-attempt-1",
     }
 
@@ -83,6 +82,7 @@ class FieldSmugglingTest(unittest.TestCase):
         with self.assertRaises(ToolInputError) as caught:
             build_new_payment(
                 **self.BASE,
+                submit_selector="#pay-now",
                 fields=[{"selector": "#nickname", "field_kind": "nickname"}],
             )
         self.assertIn("field_kind", str(caught.exception))
@@ -92,6 +92,65 @@ class FieldSmugglingTest(unittest.TestCase):
             CARD_FIELD_KINDS,
             ("card_number", "expiry", "cvv", "cardholder_name", "billing_postcode"),
         )
+
+
+class RefAddressingTest(unittest.TestCase):
+    """A field or button may be addressed by ref instead of selector (ADR 0010)."""
+
+    BASE = {
+        "cart": {
+            "merchant_origin": "https://shop.example",
+            "items": [{"name": "Standing ticket"}],
+            "total": "45.00",
+            "currency": "AUD",
+        },
+        "tab_id": "tab-7",
+        "idempotency_key": "cart-42-attempt-1",
+    }
+
+    def test_ref_field_is_forwarded_and_selector_omitted(self) -> None:
+        body = build_new_payment(
+            **self.BASE,
+            submit_selector="#pay-now",
+            fields=[{"ref": "e1", "field_kind": "card_number"}],
+        )
+        self.assertEqual(body["fields"], [{"field_kind": "card_number", "ref": "e1"}])
+        self.assertNotIn("selector", body["fields"][0])
+
+    def test_submit_ref_is_forwarded_instead_of_selector(self) -> None:
+        body = build_new_payment(
+            **self.BASE,
+            submit_ref="e4",
+            fields=[{"ref": "e1", "field_kind": "card_number"}],
+        )
+        self.assertEqual(body["submit"], {"ref": "e4"})
+        self.assertNotIn("submit_selector", body)
+
+    def test_field_with_both_selector_and_ref_is_rejected(self) -> None:
+        with self.assertRaises(ToolInputError):
+            build_new_payment(
+                **self.BASE,
+                submit_selector="#pay-now",
+                fields=[{"selector": "#card", "ref": "e1", "field_kind": "card_number"}],
+            )
+
+    def test_field_with_neither_selector_nor_ref_is_rejected(self) -> None:
+        with self.assertRaises(ToolInputError) as caught:
+            build_new_payment(
+                **self.BASE,
+                submit_selector="#pay-now",
+                fields=[{"field_kind": "card_number"}],
+            )
+        self.assertIn("selector", str(caught.exception))
+
+    def test_submit_needs_exactly_one_address(self) -> None:
+        fields = [{"selector": "#card", "field_kind": "card_number"}]
+        with self.assertRaises(ToolInputError):
+            build_new_payment(**self.BASE, fields=fields)  # neither
+        with self.assertRaises(ToolInputError):
+            build_new_payment(
+                **self.BASE, fields=fields, submit_selector="#pay", submit_ref="e4"
+            )
 
 
 if __name__ == "__main__":

@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use broker::{
     ApprovalRequest, ArtifactKind, BoxFuture, CamofoxPort, CardCipher, CardId, CardRecord,
-    CardSummary, Cart, CartItem, DiscordPort, EngineConfig, FieldKind, FieldSpec, FillRequest,
-    NewPayment, PaymentEngine, PaymentId, PaymentState, PortError, ResultReviewRequest,
-    ScreenshotStore, SqliteStore,
+    CardSummary, Cart, CartItem, DiscordPort, EngineConfig, FieldKind, FieldSpec, FieldTarget,
+    FillRequest, NewPayment, PaymentEngine, PaymentId, PaymentState, PortError,
+    ResultReviewRequest, ScreenshotStore, SqliteStore,
 };
 use discord_gw::{
     Artifact, Click, ComponentAction, DiscordApi, DiscordConfig, DiscordGateway, GatewayError,
@@ -147,7 +147,7 @@ impl CamofoxPort for CamofoxDriver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _submit_selector: &'a str,
+        _submit: &'a broker::FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         if let Ok(mut clicks) = self.clicks.lock() {
             clicks.push(payment_id);
@@ -167,7 +167,7 @@ impl CamofoxPort for CamofoxDriver {
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [FieldSpec],
+        _fields: &'a [broker::FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async { Ok(png()) })
     }
@@ -336,11 +336,11 @@ fn new_payment(key: &str) -> NewPayment {
         idempotency_key: key.to_string(),
         tab_id: "tab-1".to_string(),
         cart: cart(),
-        fields: vec![FieldSpec {
+        fields: vec![FieldSpec::Selector {
             selector: "#card".to_string(),
             field_kind: FieldKind::CardNumber,
         }],
-        submit_selector: "#pay".to_string(),
+        submit: FieldTarget::Selector("#pay".to_string()),
     }
 }
 

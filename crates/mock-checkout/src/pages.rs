@@ -18,6 +18,12 @@ pub const FIELD_KINDS: [&str; 5] = [
     "billing_postcode",
 ];
 
+/// The field kinds the provider-page fixture renders (ADR 0010).
+///
+/// A real provider iframe asks for the three card essentials and nothing else,
+/// and three is enough to prove that a ref-addressed fill reaches the frame.
+pub const PROVIDER_FIELD_KINDS: [&str; 3] = ["card_number", "expiry", "cvv"];
+
 /// Human-readable label for each field kind.
 fn label(field_kind: &str) -> &'static str {
     match field_kind {
@@ -43,13 +49,14 @@ fn autocomplete(field_kind: &str) -> &'static str {
     }
 }
 
-/// The checkout form, as served by `GET /checkout`.
+/// The labelled input rows for `field_kinds`.
 ///
-/// `action` already carries the mode (and, for `short_hold`, the hold token
-/// and TTL) as query parameters, so the form itself submits no hidden state
-/// beyond the card fields.
-pub fn checkout_form(mode: Mode, action: &str, hold_notice: Option<&str>) -> String {
-    let fields = FIELD_KINDS
+/// Every input carries a `<label for=…>` so its **accessible name** is the
+/// human label. That is what the Camofox ref system resolves against
+/// (`textbox "Card number" [e1]`), which is how a fill can reach a field
+/// inside a cross-origin frame at all (ADR 0010).
+fn field_rows(field_kinds: &[&str]) -> String {
+    field_kinds
         .iter()
         .map(|field_kind| {
             format!(
@@ -63,11 +70,49 @@ pub fn checkout_form(mode: Mode, action: &str, hold_notice: Option<&str>) -> Str
             )
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
 
+/// The checkout form, as served by `GET /checkout`.
+///
+/// `action` already carries the mode (and, for `short_hold`, the hold token
+/// and TTL) as query parameters, so the form itself submits no hidden state
+/// beyond the card fields.
+///
+/// When `iframe_src` is set the card fields move into a cross-origin payment
+/// provider iframe and the main frame keeps no inputs at all — the fixture
+/// that mirrors a Stripe-style checkout (ADR 0010).
+pub fn checkout_form(
+    mode: Mode,
+    action: &str,
+    hold_notice: Option<&str>,
+    iframe_src: Option<&str>,
+) -> String {
     let hold = hold_notice
         .map(|notice| format!(r#"    <p id="hold-notice">{notice}</p>"#))
         .unwrap_or_default();
+
+    if let Some(src) = iframe_src {
+        return format!(
+            r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Mock checkout — {mode}</title>
+  </head>
+  <body>
+    <h1>Mock checkout</h1>
+    <p id="mode">Mode: <strong>{mode}</strong></p>
+{hold}
+    <p id="provider-note">Card details are collected by our payment provider.</p>
+    <iframe id="provider-frame" name="provider-frame" title="Payment provider" width="480" height="320" src="{src}"></iframe>
+  </body>
+</html>
+"#
+        );
+    }
+
+    let fields = field_rows(&FIELD_KINDS);
 
     format!(
         r#"<!doctype html>
@@ -84,6 +129,36 @@ pub fn checkout_form(mode: Mode, action: &str, hold_notice: Option<&str>) -> Str
 {fields}
       <p class="submit">
         <button id="submit" type="submit">Pay now</button>
+      </p>
+    </form>
+  </body>
+</html>
+"#
+    )
+}
+
+/// The payment-provider page served inside the iframe (ADR 0010).
+///
+/// This is the cross-origin half of the fixture: its own origin, its own form,
+/// its own `Authorize` button. A main-frame CSS selector cannot reach any of
+/// it; a Camofox ref can. The action is relative, so it always posts back to
+/// the origin that served the frame.
+pub fn provider_form(mode: Mode, action: &str) -> String {
+    let fields = field_rows(&PROVIDER_FIELD_KINDS);
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Payment provider — {mode}</title>
+  </head>
+  <body>
+    <h1>Payment provider</h1>
+    <form id="provider" method="post" action="{action}">
+{fields}
+      <p class="submit">
+        <button id="authorize" type="submit">Authorize</button>
       </p>
     </form>
   </body>

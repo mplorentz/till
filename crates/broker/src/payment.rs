@@ -133,13 +133,163 @@ pub enum FieldKind {
     BillingPostcode,
 }
 
-/// A selector plus the kind of value that belongs in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FieldSpec {
-    /// CSS selector of the input on the merchant page.
-    pub selector: String,
-    /// Which card value the broker must type there.
-    pub field_kind: FieldKind,
+/// How to address one input: a main-frame CSS selector, or a Camofox ref.
+///
+/// Rust's answer to "an Either type" is a plain sum type, so the address is
+/// one enum here and everywhere downstream — there is no both/neither form
+/// to validate away. The serde impls are hand-written to keep the wire
+/// honest: exactly one of `selector`/`ref` on the wire, or a 400 with the
+/// same message the API always gave.
+///
+/// * `selector` addresses an input in the **main frame**;
+/// * `ref` addresses an input the agent saw in its aria snapshot, which is how
+///   a **cross-origin payment-provider iframe** is reachable at all
+///   (ADR 0010). `buildRefs` descends into child frames and names elements
+///   by role and accessible name, so the agent copies `e1` out of
+///   `textbox "Card number" [e1]`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FieldTarget {
+    /// A main-frame CSS selector, e.g. `#card_number`.
+    Selector(String),
+    /// A Camofox ref from the agent's aria snapshot, for a field inside a
+    /// provider iframe (ADR 0010).
+    Ref(String),
+}
+
+impl FieldTarget {
+    /// The wire form: a one-key object, `{"selector": ...}` or
+    /// `{"ref": ...}` — exactly one key, never both.
+    fn to_wire(&self) -> serde_json::Value {
+        match self {
+            Self::Selector(selector) => serde_json::json!({ "selector": selector }),
+            Self::Ref(r#ref) => serde_json::json!({ "ref": r#ref }),
+        }
+    }
+
+    /// Parse the wire form. Trims and rejects blank or paired addresses with
+    /// the API's own static message.
+    fn from_wire(map: &serde_json::Map<String, serde_json::Value>) -> Result<Self, &'static str> {
+        let selector = map
+            .get("selector")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let r#ref = map
+            .get("ref")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        match (!selector.is_empty(), !r#ref.is_empty()) {
+            (true, false) => Ok(Self::Selector(selector.to_string())),
+            (false, true) => Ok(Self::Ref(r#ref.to_string())),
+            _ => Err("exactly one of selector or ref is required"),
+        }
+    }
+}
+
+impl Serialize for FieldTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_some(&self.to_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let map = value
+            .as_object()
+            .ok_or_else(|| serde::de::Error::custom("an address must be an object"))?;
+        Self::from_wire(map).map_err(serde::de::Error::custom)
+    }
+}
+
+/// One field: where the value goes, and which card value belongs there.
+///
+/// The Either lives here too — a `FieldSpec` that exists is valid by
+/// construction. The wire shape is the same as it ever was
+/// (`{"selector": ..., "field_kind": ...}` or `{"ref": ..., "field_kind": ...}`),
+/// and the hand-written serde keeps the old strictness: both or neither
+/// address is a 400, never silently reinterpreted.
+///
+/// Neither form says *what* the value is — the broker resolves that from the
+/// card vault at fill time (AGENTS.md rule 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldSpec {
+    /// A main-frame CSS selector.
+    Selector {
+        /// The selector, e.g. `#card_number`.
+        selector: String,
+        /// Which card value the broker must type there.
+        field_kind: FieldKind,
+    },
+    /// A Camofox ref (ADR 0010).
+    Ref {
+        /// The ref, e.g. `e1`.
+        r#ref: String,
+        /// Which card value the broker must type there.
+        field_kind: FieldKind,
+    },
+}
+
+impl FieldSpec {
+    /// Which card value belongs in this field.
+    #[must_use]
+    pub fn field_kind(&self) -> FieldKind {
+        match self {
+            Self::Selector { field_kind, .. } | Self::Ref { field_kind, .. } => *field_kind,
+        }
+    }
+
+    /// Where the value goes — the address alone, for the fill primitive.
+    #[must_use]
+    pub fn target(&self) -> FieldTarget {
+        match self {
+            Self::Selector { selector, .. } => FieldTarget::Selector(selector.clone()),
+            Self::Ref { r#ref, .. } => FieldTarget::Ref(r#ref.clone()),
+        }
+    }
+}
+
+impl Serialize for FieldSpec {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Selector {
+                selector,
+                field_kind,
+            } => serializer.serialize_some(&serde_json::json!({
+                "selector": selector,
+                "field_kind": field_kind,
+            })),
+            Self::Ref { r#ref, field_kind } => serializer.serialize_some(&serde_json::json!({
+                "ref": r#ref,
+                "field_kind": field_kind,
+            })),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let map = value
+            .as_object()
+            .ok_or_else(|| serde::de::Error::custom("a field must be an object"))?;
+        let field_kind = serde_json::from_value::<FieldKind>(
+            map.get("field_kind")
+                .cloned()
+                .ok_or_else(|| serde::de::Error::custom("a field needs a field_kind"))?,
+        )
+        .map_err(|_| serde::de::Error::custom("unknown field_kind"))?;
+        match FieldTarget::from_wire(map).map_err(|_| {
+            serde::de::Error::custom("each field needs exactly one of selector or ref")
+        })? {
+            FieldTarget::Selector(selector) => Ok(Self::Selector {
+                selector,
+                field_kind,
+            }),
+            FieldTarget::Ref(r#ref) => Ok(Self::Ref { r#ref, field_kind }),
+        }
+    }
 }
 
 /// One line item of the agent-reported cart (shown to the human, spec §6).
@@ -187,8 +337,10 @@ pub struct NewPayment {
     pub cart: Cart,
     /// Where each card value goes.
     pub fields: Vec<FieldSpec>,
-    /// The final pay button.
-    pub submit_selector: String,
+    /// The final pay button — one address, selector or ref (ADR 0010): the
+    /// Either is on the wire too, as `{"submit": {"selector": ...}}` or
+    /// `{"submit": {"ref": ...}}`.
+    pub submit: FieldTarget,
 }
 
 /// The human's result-review choice (spec §6).
@@ -358,10 +510,14 @@ pub struct PaymentView {
     pub state: crate::state::PaymentState,
     /// The agent-reported cart.
     pub cart: Cart,
-    /// Where each card value would go (selectors only).
+    /// Where each card value would go (selectors/refs only).
     pub fields: Vec<FieldSpec>,
-    /// The submit button selector.
+    /// The submit button selector, when the button is in the main frame.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub submit_selector: String,
+    /// The submit button ref, when the button is inside a provider iframe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_ref: Option<String>,
     /// The Camofox tab this payment is bound to.
     pub tab_id: String,
     /// Unix seconds at which a pending approval expires.

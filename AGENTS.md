@@ -20,9 +20,13 @@ These follow from the spec (§7, US-14) and override everything else:
    (assumed — documented prerequisite, not runtime-checked), `/type`'s
    plugin-bus payload is length-only (upstream #9436) — bus-clean in a
    released version, no dependence on unmerged upstream work.
+   `/type` and `/click` accept a main-frame `selector` **or** a Camofox
+   `ref` (for fields inside a provider iframe, ADR 0010) — same endpoints,
+   same guarantees; masking such a field is a `/type` with a fixed
+   broker-owned placeholder.
    `evaluate` is allowed ONLY for digit-free operations: `about:blank`
-   containment and clearing/masking fields before screenshots. This is
-   spec §7.
+   containment and clearing/masking main-frame fields before screenshots.
+   This is spec §7.
 3. **Click submit exactly once per payment.** The submit-once latch is
    persisted *before* the click; if the broker loses contact with Camofox
    around the click, the payment goes `ambiguous`, never "try again".

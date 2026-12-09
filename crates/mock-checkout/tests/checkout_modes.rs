@@ -272,3 +272,123 @@ async fn restart_persists_count_end_to_end() -> TestResult<()> {
     cleanup(&path);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The provider-iframe fixture (ADR 0010)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn provider_page_fields_have_accessible_names_and_authorize_button() -> TestResult<()> {
+    let path = temp_stats_path("provider-page");
+    let app = app_for(&path)?;
+
+    let (status, body) = get(&app, "/provider?mode=success").await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // Camofox `buildRefs` names an input by its accessible name, so the label
+    // is what makes `textbox "Card number" [e1]` resolvable inside the frame.
+    for field_kind in mock_checkout::pages::PROVIDER_FIELD_KINDS {
+        assert!(
+            body.contains(&format!(r#"label for="{field_kind}""#)),
+            "provider page must label {field_kind:?} so the ref system can name it"
+        );
+        assert!(body.contains(&format!(r#"id="{field_kind}""#)));
+    }
+    assert!(
+        body.contains(r#"id="authorize""#) && body.contains("Authorize"),
+        "the provider owns its own submit button, got: {body}"
+    );
+
+    // The action is relative: the frame always posts back to its own origin.
+    assert!(
+        body.contains(r#"action="/provider/submit?mode=success""#),
+        "the provider form posts to its own origin, got: {body}"
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
+#[tokio::test]
+async fn iframe_checkout_embeds_provider_origin_and_no_inline_card_fields() -> TestResult<()> {
+    let path = temp_stats_path("iframe-layout");
+    let app = app_for(&path)?;
+
+    let (status, body) = get(
+        &app,
+        "/checkout?mode=success&layout=iframe&provider=http://127.0.0.1:9391",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    assert!(
+        body.contains(r#"<iframe id="provider-frame""#),
+        "the iframe layout must embed the provider frame, got: {body}"
+    );
+    assert!(
+        body.contains(r#"src="http://127.0.0.1:9391/provider?mode=success""#),
+        "the frame points at the provider origin, got: {body}"
+    );
+    // This is the property the whole fixture exists for: the card fields are
+    // NOT reachable from the main frame.
+    for field_kind in mock_checkout::pages::PROVIDER_FIELD_KINDS {
+        assert!(
+            !body.contains(&format!(r#"id="{field_kind}""#)),
+            "the iframe layout must keep {field_kind:?} out of the main frame"
+        );
+    }
+
+    cleanup(&path);
+    Ok(())
+}
+
+#[tokio::test]
+async fn iframe_layout_without_a_usable_provider_falls_back_to_the_inline_form() -> TestResult<()> {
+    let path = temp_stats_path("iframe-fallback");
+    let app = app_for(&path)?;
+
+    for uri in [
+        "/checkout?mode=success&layout=iframe",
+        // A quote would break out of the `src` attribute, so it is refused.
+        "/checkout?mode=success&layout=iframe&provider=javascript:alert(1)%22",
+        "/checkout?mode=success&provider=http://127.0.0.1:9391",
+    ] {
+        let (status, body) = get(&app, uri).await?;
+        assert_eq!(status, StatusCode::OK, "{uri} must still render");
+        assert!(
+            !body.contains("<iframe"),
+            "{uri} must fall back to the inline form, got: {body}"
+        );
+        assert!(
+            body.contains(r#"id="card_number""#),
+            "{uri} must keep the inline card fields, got: {body}"
+        );
+    }
+
+    cleanup(&path);
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_submission_is_counted_once_on_the_shared_counter() -> TestResult<()> {
+    let path = temp_stats_path("provider-submit");
+    let app = app_for(&path)?;
+
+    let (status, body) = post(&app, "/provider/submit?mode=success").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains(r#"id="order-reference""#),
+        "the provider answers with the mode's result page, got: {body}"
+    );
+
+    let snapshot = stats(&app).await?;
+    assert_eq!(
+        snapshot["total"], 1,
+        "the provider's submission lands in the shop's counter, which is what \
+         lets /stats prove the click happened exactly once"
+    );
+    assert_eq!(snapshot["by_mode"]["success"], 1);
+
+    cleanup(&path);
+    Ok(())
+}
