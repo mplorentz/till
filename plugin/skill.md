@@ -16,6 +16,12 @@ more.
 3. Call `wait_for_payment(payment_id, timeout_seconds)` in a bounded loop until
    `state` is terminal. A non-terminal `state` means *re-invoke the tool*, not
    *sleep*: never poll with a sleep, and never poll in a loop of your own.
+4. **While the payment is open, leave the browser alone.** Do not open, close
+   or navigate other tabs between `request_payment` and a terminal state: the
+   checkout tab lives in the browser's per-session tab group, and when that
+   group hits its tab limit the browser silently recycles the oldest tab — the
+   broker's fill can lose the checkout tab underneath it while the human is
+   still deciding.
 4. Report the outcome to the user in plain language, following the rules below.
 
 Terminal states are `succeeded`, `failed_no_charge`, `ambiguous`, `declined`,

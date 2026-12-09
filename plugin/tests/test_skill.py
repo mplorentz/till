@@ -52,6 +52,12 @@ class SkillTextTest(unittest.TestCase):
         self.assertIn("not *sleep*", self.text)
         self.assertIn("never pass a value into", self.text.lower())
 
+    def test_skill_pauses_tab_churn_while_payment_is_open(self) -> None:
+        # Spike finding D: the payment tab lives in the agent's tab group;
+        # the browser recycles oldest tabs per group when the limit is hit.
+        self.assertIn("leave the browser alone", self.text)
+        self.assertIn("payment is open", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()
