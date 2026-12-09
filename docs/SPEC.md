@@ -112,17 +112,23 @@ A small new Hermes plugin (separate from `human_escalation`) exposing
 three tools. The plugin is a thin authenticated HTTP client; the broker
 owns all state.
 
-### `request_payment(cart, tab_id, fields, submit_selector, idempotency_key) -> payment_id`
+### `request_payment(cart, tab_id, fields, submit_selector | submit_ref, idempotency_key) -> payment_id`
 
 - `cart`: structured summary `{merchant_origin, items[], total, currency}`
   — shown to the human alongside the broker-captured screenshot.
 - `tab_id`: the Camofox tab the agent has driven to the
   checkout-confirm screen.
-- `fields`: list of `{selector, field_kind}` where
+- `fields`: list of `{selector | ref, field_kind}` where
   `field_kind ∈ {card_number, expiry, cvv, cardholder_name,
-  billing_postcode}`. The broker supplies the values; the agent never
-  sees them.
-- `submit_selector`: the final pay button.
+  billing_postcode}`. Each entry addresses one input **exactly once**:
+  a main-frame CSS `selector`, or a Camofox `ref` copied from the
+  agent's aria snapshot (e.g. `e1` from `textbox "Card number" [e1]`)
+  when the field lives inside a cross-origin payment-provider iframe
+  (ADR 0010). The broker supplies the values; the agent never sees them.
+- `submit_selector` | `submit_ref`: the final pay button, addressed the
+  same way — exactly one of the two. A Stripe-style checkout usually
+  keeps both the card fields and the pay button inside the provider
+  frame, where no main-frame selector can reach.
 - `idempotency_key`: agent-generated, dedupes the POST. Does not protect
   against merchant-side duplicate charges.
 
@@ -213,6 +219,23 @@ message. Late Approve clicks after `approval_timeout` are rejected and
   (`/navigate` rejects `about:blank`; those expressions contain field
   references only). Falling back to an `evaluate` fill is prohibited
   unless the evaluate-pair redaction has landed on that host.
+- **A ref-addressed field is filled over that same `/type`** (ADR 0010,
+  till-55w). `POST /tabs/:id/type` accepts `{ref, text}` as well as
+  `{selector, text}`; camofox's `buildRefs` descends into child frames
+  and names elements by role and accessible name, so a field inside a
+  cross-origin payment-provider iframe is reachable as a ref where no
+  main-frame selector can go. The submit click likewise accepts a ref.
+  No new egress is introduced: it is the same endpoint, the same
+  one-pass rule, and the same length-only bus payload.
+- **Masking a ref-addressed field uses `/type`, not `evaluate`.**
+  `evaluate` runs in the main frame and cannot cross a cross-origin
+  boundary, so before the result capture each ref field is overwritten
+  with a fixed, broker-owned placeholder through `/type` (which
+  replaces the field's content). That placeholder is not card data and
+  the bus payload is length-only, so the mask stays bus-clean. A failed
+  ref mask is tolerated — after a submit the provider has usually
+  replaced its form — while the `evaluate` clear of main-frame fields
+  remains mandatory (US-10).
 - The submit click is executed **exactly once** per payment. If the
   broker loses its connection to Camofox after clicking but before
   observing the outcome, the payment transitions to `ambiguous`.
@@ -271,6 +294,25 @@ end-to-end test. Four programmable modes:
 The mock site must expose a **submission counter** (e.g. a `/stats`
 endpoint) so tests can assert the submit button was clicked exactly
 once per payment, including across broker restarts.
+
+### Provider-iframe fixture (ADR 0010)
+
+The four modes above describe what a submission *does*. Orthogonally, the
+checkout page can put its card fields inside a **cross-origin payment
+provider iframe**, mirroring a Stripe-style checkout:
+
+- `GET /checkout?mode=<mode>&layout=iframe&provider=<origin>` renders the
+  shop page with an `<iframe src="<origin>/provider?mode=<mode>">` and
+  **no inputs in the main frame at all**;
+- `GET /provider?mode=<mode>` is the provider page — labelled card fields
+  (so Camofox's ref system can name them) and its own `Authorize` button;
+- `POST /provider/submit?mode=<mode>` counts the submission in the **same**
+  `/stats` counter, so "clicked exactly once" stays provable.
+
+The end-to-end test serves this router on two origins (two ports, one shared
+state) so the iframe really is cross-origin, and drives the payment with
+refs (`e1`…`e4`) rather than selectors. Without a usable `provider` origin
+the page falls back to the inline form, so a bare `/checkout` is unchanged.
 
 ## 10. User Stories
 

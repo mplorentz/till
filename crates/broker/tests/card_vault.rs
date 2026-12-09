@@ -91,6 +91,7 @@ impl CamofoxPort for Driver {
         payment_id: PaymentId,
         _tab_id: &'a str,
         _submit_selector: &'a str,
+        _submit_ref: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         if let Ok(mut clicks) = self.clicks.lock() {
             clicks.push(payment_id);
@@ -268,8 +269,10 @@ fn request(idempotency_key: &str) -> NewPayment {
         fields: vec![FieldSpec {
             selector: "#card".to_string(),
             field_kind: FieldKind::CardNumber,
+            r#ref: None,
         }],
         submit_selector: "#pay".to_string(),
+        submit_ref: None,
     }
 }
 

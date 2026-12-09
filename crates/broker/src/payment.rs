@@ -133,13 +133,30 @@ pub enum FieldKind {
     BillingPostcode,
 }
 
-/// A selector plus the kind of value that belongs in it.
+/// A selector or a Camofox ref, plus the kind of value that belongs there.
+///
+/// Exactly one of `selector` and `ref` is set (the engine enforces it):
+///
+/// * `selector` addresses an input in the **main frame** with a CSS selector;
+/// * `ref` addresses an input the agent saw in its aria snapshot, which is how
+///   a **cross-origin payment-provider iframe** is reachable at all
+///   (ADR 0010). `buildRefs` descends into child frames and names elements by
+///   role and accessible name, so the agent copies `e1` out of
+///   `textbox "Card number" [e1]`.
+///
+/// Neither form says *what* the value is — the broker resolves that from the
+/// card vault at fill time (AGENTS.md rule 6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldSpec {
-    /// CSS selector of the input on the merchant page.
+    /// CSS selector of the input on the merchant page (main frame only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub selector: String,
     /// Which card value the broker must type there.
     pub field_kind: FieldKind,
+    /// Camofox ref from the agent's aria snapshot (e.g. `e1`), for fields
+    /// inside a provider iframe where no main-frame selector can reach them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<String>,
 }
 
 /// One line item of the agent-reported cart (shown to the human, spec §6).
@@ -187,8 +204,14 @@ pub struct NewPayment {
     pub cart: Cart,
     /// Where each card value goes.
     pub fields: Vec<FieldSpec>,
-    /// The final pay button.
+    /// The final pay button, as a main-frame CSS selector. Exactly one of
+    /// `submit_selector` and `submit_ref` is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub submit_selector: String,
+    /// The final pay button as a Camofox ref, for a button inside a
+    /// provider iframe (ADR 0010).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_ref: Option<String>,
 }
 
 /// The human's result-review choice (spec §6).
@@ -358,10 +381,14 @@ pub struct PaymentView {
     pub state: crate::state::PaymentState,
     /// The agent-reported cart.
     pub cart: Cart,
-    /// Where each card value would go (selectors only).
+    /// Where each card value would go (selectors/refs only).
     pub fields: Vec<FieldSpec>,
-    /// The submit button selector.
+    /// The submit button selector, when the button is in the main frame.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub submit_selector: String,
+    /// The submit button ref, when the button is inside a provider iframe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_ref: Option<String>,
     /// The Camofox tab this payment is bound to.
     pub tab_id: String,
     /// Unix seconds at which a pending approval expires.

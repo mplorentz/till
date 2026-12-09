@@ -95,6 +95,12 @@ redaction is defense-in-depth.
      one `/type` per field, strict order, never retried. On camofox ≥ 1.16
      every `tab:type` event is length-only, so N length-only events are
      still bus-clean.)*
+     *(amended 2026-11-29, ADR 0010: `/type` also accepts `{userId, ref,
+     text}`, which is how a field inside a cross-origin provider iframe is
+     addressed. Same endpoint, same one-pass rule, same length-only bus
+     payload — the egress does not widen. Masking such a field is likewise a
+     `/type` carrying a fixed broker-owned placeholder, because `evaluate`
+     cannot cross the frame's origin; the placeholder is not card data.)*
    - nothing sensitive reaches any result/return channel;
    - Playwright **tracing off** for payment tabs (spike finding A);
    - `about:blank` containment via `evaluate` after terminal outcome

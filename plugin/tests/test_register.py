@@ -140,6 +140,33 @@ class RegisterTest(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(self.broker.payment_count, 1)
 
+    def test_request_payment_carries_refs_for_a_provider_iframe(self) -> None:
+        # The Stripe-style shape: fields and the pay button all live inside the
+        # cross-origin provider iframe, so the agent reports refs (ADR 0010).
+        self.request_payment(
+            fields=[
+                {"ref": "e1", "field_kind": "card_number"},
+                {"ref": "e2", "field_kind": "expiry"},
+                {"ref": "e3", "field_kind": "cvv"},
+            ],
+            submit_selector=None,
+            submit_ref="e4",
+        )
+        body = self.broker.requests[0].body
+        self.assertEqual(
+            set(body),
+            {"idempotency_key", "tab_id", "cart", "fields", "submit_ref"},
+        )
+        self.assertEqual(
+            body["fields"],
+            [
+                {"field_kind": "card_number", "ref": "e1"},
+                {"field_kind": "expiry", "ref": "e2"},
+                {"field_kind": "cvv", "ref": "e3"},
+            ],
+        )
+        self.assertEqual(body["submit_ref"], "e4")
+
 
 if __name__ == "__main__":
     unittest.main()

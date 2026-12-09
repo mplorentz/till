@@ -92,7 +92,9 @@ impl fmt::Debug for FillRequest<'_> {
 /// shape of the trait rather than by review:
 ///
 /// * **Fill uses `/type`, never `evaluate`.** Card digits leave the broker only
-///   through [`CamofoxPort::fill_fields`] (ADR 0005 Decision 3).
+///   through [`CamofoxPort::fill_fields`] (ADR 0005 Decision 3). A field
+///   addressed by a Camofox ref rides that same `/type` endpoint, so the
+///   iframe path (ADR 0010) does not add an egress.
 /// * **Pixels only ever leave through masking.** [`CamofoxPort::capture_masked_result`]
 ///   is the sole method that returns an image, and it must clear the payment
 ///   fields before capturing (AGENTS.md rule 4, US-10).
@@ -102,11 +104,16 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
     fn fill_fields<'a>(&'a self, request: FillRequest<'a>) -> BoxFuture<'a, Result<(), PortError>>;
 
     /// Click the submit button exactly once (spec §7).
+    ///
+    /// The button is addressed by `submit_ref` when the agent supplied one
+    /// (a button inside a provider iframe, ADR 0010) and by `submit_selector`
+    /// otherwise — never both.
     fn click_submit<'a>(
         &'a self,
         payment_id: PaymentId,
         tab_id: &'a str,
         submit_selector: &'a str,
+        submit_ref: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), PortError>>;
 
     /// Wait for the page to settle after the submit click, with a broker-side

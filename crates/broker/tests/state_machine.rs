@@ -150,6 +150,7 @@ impl CamofoxPort for Driver {
         payment_id: PaymentId,
         _tab_id: &'a str,
         _submit_selector: &'a str,
+        _submit_ref: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Self::record(&self.clicks, payment_id);
         let fails = self.click_fails.load(Ordering::Relaxed);
@@ -390,13 +391,16 @@ fn request(idempotency_key: &str) -> NewPayment {
             FieldSpec {
                 selector: "#card".to_string(),
                 field_kind: FieldKind::CardNumber,
+                r#ref: None,
             },
             FieldSpec {
                 selector: "#cvv".to_string(),
                 field_kind: FieldKind::Cvv,
+                r#ref: None,
             },
         ],
         submit_selector: "#pay".to_string(),
+        submit_ref: None,
     }
 }
 

@@ -753,7 +753,12 @@ impl PaymentEngine {
         let clicked = self
             .inner
             .camofox
-            .click_submit(payment_id, &stored.tab_id, &stored.submit_selector)
+            .click_submit(
+                payment_id,
+                &stored.tab_id,
+                &stored.submit_selector,
+                stored.submit_ref.as_deref(),
+            )
             .await;
 
         if clicked.is_err() {
@@ -942,6 +947,17 @@ impl PaymentEngine {
     }
 }
 
+/// Whether an element is addressed exactly once: by `selector` or by `ref`.
+///
+/// A blank string counts as absent, so `{"selector": "", "ref": "e1"}` is a
+/// ref-only field and `{"selector": "#cvv", "ref": "e1"}` is rejected rather
+/// than silently preferring one (ADR 0010).
+fn exactly_one_target(selector: &str, reference: Option<&str>) -> bool {
+    let has_selector = !selector.trim().is_empty();
+    let has_ref = reference.is_some_and(|value| !value.trim().is_empty());
+    has_selector ^ has_ref
+}
+
 /// Reject a request before anything is persisted.
 ///
 /// The error strings are static: the agent's own text is never echoed back into
@@ -959,18 +975,22 @@ fn validate(agent_id: &str, request: &NewPayment) -> Result<(), EngineError> {
     if request.tab_id.trim().is_empty() {
         return Err(EngineError::Invalid("tab_id must not be empty"));
     }
-    if request.submit_selector.trim().is_empty() {
-        return Err(EngineError::Invalid("submit_selector must not be empty"));
+    if !exactly_one_target(&request.submit_selector, request.submit_ref.as_deref()) {
+        return Err(EngineError::Invalid(
+            "exactly one of submit_selector or submit_ref is required",
+        ));
     }
     if request.fields.is_empty() {
         return Err(EngineError::Invalid("fields must not be empty"));
     }
-    if request
+    if !request
         .fields
         .iter()
-        .any(|field| field.selector.trim().is_empty())
+        .all(|field| exactly_one_target(&field.selector, field.r#ref.as_deref()))
     {
-        return Err(EngineError::Invalid("field selectors must not be empty"));
+        return Err(EngineError::Invalid(
+            "each field needs exactly one of selector or ref",
+        ));
     }
     let origin = request.cart.merchant_origin.trim();
     if !(origin.starts_with("https://") || origin.starts_with("http://")) {

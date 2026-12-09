@@ -159,6 +159,7 @@ class MockBroker:
             "cart": body.get("cart", {}),
             "fields": body.get("fields", []),
             "submit_selector": body.get("submit_selector", ""),
+            "submit_ref": body.get("submit_ref"),
             "tab_id": body.get("tab_id", ""),
             "approval_deadline": 0,
             "created_at": 0,

@@ -2,8 +2,8 @@
 
 You are buying something on the user's behalf. A human approves every payment
 in Discord; the broker fills the card fields and clicks submit itself. You
-never see card values — you supply selectors and the cart summary, nothing
-more.
+never see card values — you supply selectors (or refs) and the cart summary,
+nothing more.
 
 ## The loop
 
@@ -12,7 +12,8 @@ more.
    idempotency_key)` and keep the `payment_id` it returns. Generate one
    `idempotency_key` per purchase intent and reuse it if this call is retried:
    it dedupes the request, and it does not protect against a merchant-side
-   duplicate charge.
+   duplicate charge. When the pay button is inside a provider iframe, pass
+   `submit_ref` instead of `submit_selector`.
 3. Call `wait_for_payment(payment_id, timeout_seconds)` in a bounded loop until
    `state` is terminal. A non-terminal `state` means *re-invoke the tool*, not
    *sleep*: never poll with a sleep, and never poll in a loop of your own.
@@ -56,11 +57,29 @@ Stop immediately. **Do not retry without an explicit new instruction from the
 user.** Then wait for that instruction; do not offer a workaround, a different
 card, or a retry in the same turn.
 
-## What you must not do
+## Fields inside a payment-provider iframe
 
+Many real checkouts (Stripe-style) put the card fields — and often the pay
+button — inside a **cross-origin iframe owned by the payment provider**. A CSS
+selector cannot reach into it: the iframe's document belongs to another origin.
+The broker handles this through Camofox refs instead.
+
+1. Take an aria snapshot of the checkout tab. Elements inside the frame appear
+   with refs, e.g. `textbox "Card number" [e1]`.
+2. Pass the ref rather than a selector: `{"ref": "e1", "field_kind":
+   "card_number"}`. Same for `expiry`, `cvv`, and the others.
+3. If the `Authorize` / `Pay` button is inside the frame too, pass its ref as
+   `submit_ref` instead of `submit_selector`.
+
+Each field, and the submit button, takes **exactly one** of `selector` or
+`ref` — never both, never neither. A ref is only valid for the DOM you just
+snapshotted, so take a fresh snapshot immediately before calling
+`request_payment`, and do not re-render the page after it.
+
+## What you must not do
 - Never type, read back, or ask for a card number, expiry date, CVV, cardholder
   name or billing postcode. The broker owns those values.
-- Never pass a value into `fields` — entries are `{selector, field_kind}`, and
-  the plugin rejects anything else.
+- Never pass a value into `fields` — entries are `{selector | ref,
+  field_kind}`, and the plugin rejects anything else.
 - Never name a card for a payment: cards are registered by the operator, and
   the human picks which one pays when they approve.

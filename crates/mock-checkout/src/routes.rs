@@ -15,7 +15,7 @@ use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Serialize;
 
 use crate::Config;
@@ -126,10 +126,17 @@ impl From<StatsSnapshot> for StatsResponse {
 }
 
 /// Build the site's router.
+///
+/// The payment-provider routes (`/provider`, `/provider/submit`) are the
+/// cross-origin half of the iframe fixture (ADR 0010). The end-to-end test
+/// serves this same router on a second origin, so the provider's submissions
+/// land in the same counter `/stats` reports.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/checkout", get(show_checkout).post(submit_checkout))
+        .route("/provider", get(show_provider))
+        .route("/provider/submit", post(submit_provider))
         .route("/stats", get(stats))
         .with_state(state)
 }
@@ -161,7 +168,70 @@ async fn show_checkout(State(state): State<AppState>, Query(params): Query<Param
         )
     });
 
-    Html(pages::checkout_form(mode, &action, hold_notice.as_deref())).into_response()
+    // `?layout=iframe&provider=<origin>` moves the card fields into a
+    // cross-origin provider iframe (ADR 0010). Without a usable provider
+    // origin the page falls back to the inline form, so a bare `/checkout`
+    // keeps behaving exactly as before.
+    let iframe_src = (params.get("layout").map(String::as_str) == Some("iframe"))
+        .then(|| params.get("provider").filter(|origin| is_http_url(origin)))
+        .flatten()
+        .map(|origin| format!("{}/provider?mode={mode}", origin.trim_end_matches('/')));
+
+    Html(pages::checkout_form(
+        mode,
+        &action,
+        hold_notice.as_deref(),
+        iframe_src.as_deref(),
+    ))
+    .into_response()
+}
+
+/// `GET /provider` — the payment-provider page rendered *inside* the iframe.
+///
+/// It only ever posts back to its own origin (`/provider/submit`), which is
+/// what makes the fixture genuinely cross-origin from the shop page.
+async fn show_provider(State(_state): State<AppState>, Query(params): Query<Params>) -> Response {
+    let mode = params
+        .get("mode")
+        .and_then(|value| Mode::from_query(value))
+        .unwrap_or(Mode::Success);
+    Html(pages::provider_form(
+        mode,
+        &format!("/provider/submit?mode={mode}"),
+    ))
+    .into_response()
+}
+
+/// `POST /provider/submit` — the provider's `Authorize` button.
+///
+/// The hold bookkeeping of `short_hold` lives on the shop's own form, so a
+/// provider submission always counts and always answers with the mode's result
+/// page. Everything this route touches is the shared counter: no form value is
+/// ever extracted.
+async fn submit_provider(State(state): State<AppState>, Query(params): Query<Params>) -> Response {
+    record_submission(&state, state.mode_for(&params))
+}
+
+/// Count one submission and render the mode's result page.
+fn record_submission(state: &AppState, mode: Mode) -> Response {
+    if let Err(error) = state.counter().record(mode) {
+        // io::Error only — there is no card data anywhere near this path.
+        eprintln!("mock-checkout: failed to record submission: {error}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Html(pages::internal_error("could not record the submission")),
+        )
+            .into_response();
+    }
+
+    let page = match mode {
+        Mode::Success | Mode::ShortHold => Html(pages::order_confirmed(&order_reference(
+            state.counter().total(),
+        ))),
+        Mode::Declined => Html(pages::card_declined()),
+        Mode::Ambiguous => Html(pages::processing()),
+    };
+    page.into_response()
 }
 
 async fn submit_checkout(State(state): State<AppState>, Query(params): Query<Params>) -> Response {
@@ -186,24 +256,7 @@ async fn submit_checkout(State(state): State<AppState>, Query(params): Query<Par
         }
     }
 
-    if let Err(error) = state.counter.record(mode) {
-        // io::Error only — there is no card data anywhere near this path.
-        eprintln!("mock-checkout: failed to record submission: {error}");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Html(pages::internal_error("could not record the submission")),
-        )
-            .into_response();
-    }
-
-    let page = match mode {
-        Mode::Success | Mode::ShortHold => Html(pages::order_confirmed(&order_reference(
-            state.counter.total(),
-        ))),
-        Mode::Declined => Html(pages::card_declined()),
-        Mode::Ambiguous => Html(pages::processing()),
-    };
-    page.into_response()
+    record_submission(&state, mode)
 }
 
 async fn stats(State(state): State<AppState>) -> Json<StatsResponse> {
@@ -220,4 +273,17 @@ fn is_url_safe_token(token: &str) -> bool {
         && token
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Whether a query value is a plain `http(s)` origin we may put in an `src`.
+///
+/// The fixture is test-only, but the origin still lands inside an HTML
+/// attribute, so anything outside a small URL alphabet — quotes, angle
+/// brackets — is refused and the page falls back to the inline form.
+fn is_http_url(value: &str) -> bool {
+    (value.starts_with("http://") || value.starts_with("https://"))
+        && value.len() <= 200
+        && value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-' | '_' | '[' | ']')
+        })
 }

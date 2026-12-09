@@ -8,7 +8,9 @@
 //! # The rules this module keeps (ADR 0005, AGENTS.md rules 1 and 6)
 //!
 //! * **Card digits leave through one method only.** [`CamofoxClient::type_into`]
-//!   is `pub(crate)`: the fill engine calls it, and nothing else can.
+//!   is `pub(crate)`: the fill engine calls it, and nothing else can. Its ref
+//!   twin [`CamofoxClient::type_into_ref`] (ADR 0010) is `pub(crate)` for the
+//!   same reason and hits the same endpoint.
 //! * **`evaluate` takes a [`DigitFreeExpression`].** It has no public
 //!   constructor outside [`crate::js`], whose builders embed selectors and no
 //!   values — so the fill path cannot ask for an `evaluate` fill even by
@@ -147,11 +149,40 @@ impl CamofoxClient {
         selector: &str,
         text: &str,
     ) -> Result<(), CamofoxError> {
-        let body = json!({
+        self.type_target(tab_id, Some(selector), None, text).await
+    }
+
+    /// `POST /tabs/:id/type` with a Camofox ref — the same fill primitive for a
+    /// field inside a cross-origin provider iframe (ADR 0010).
+    ///
+    /// Same endpoint, same bus guarantee, same crate-private visibility as
+    /// [`CamofoxClient::type_into`]: only [`crate::fill`] reaches it.
+    pub(crate) async fn type_into_ref(
+        &self,
+        tab_id: &str,
+        r#ref: &str,
+        text: &str,
+    ) -> Result<(), CamofoxError> {
+        self.type_target(tab_id, None, Some(r#ref), text).await
+    }
+
+    /// The one `/type` request builder: a selector **or** a ref, never both.
+    async fn type_target(
+        &self,
+        tab_id: &str,
+        selector: Option<&str>,
+        r#ref: Option<&str>,
+        text: &str,
+    ) -> Result<(), CamofoxError> {
+        let mut body = json!({
             "userId": self.config.user_id(),
-            "selector": selector,
             "text": text,
         });
+        if let Some(r#ref) = r#ref {
+            body["ref"] = json!(r#ref);
+        } else if let Some(selector) = selector {
+            body["selector"] = json!(selector);
+        }
         let response = self
             .http
             .post(self.endpoint(&format!("/tabs/{tab_id}/type")))
@@ -197,10 +228,32 @@ impl CamofoxClient {
     ///
     /// [`CamofoxError`] on transport failure, refusal, or an unreadable body.
     pub async fn click(&self, tab_id: &str, selector: &str) -> Result<(), CamofoxError> {
-        let body = json!({
-            "userId": self.config.user_id(),
-            "selector": selector,
-        });
+        self.click_target(tab_id, Some(selector), None).await
+    }
+
+    /// `POST /tabs/:id/click` with a Camofox ref — a button inside a
+    /// cross-origin provider iframe (ADR 0010).
+    ///
+    /// # Errors
+    ///
+    /// [`CamofoxError`] on transport failure, refusal, or an unreadable body.
+    pub async fn click_ref(&self, tab_id: &str, r#ref: &str) -> Result<(), CamofoxError> {
+        self.click_target(tab_id, None, Some(r#ref)).await
+    }
+
+    /// The one `/click` request builder: a selector **or** a ref, never both.
+    async fn click_target(
+        &self,
+        tab_id: &str,
+        selector: Option<&str>,
+        r#ref: Option<&str>,
+    ) -> Result<(), CamofoxError> {
+        let mut body = json!({"userId": self.config.user_id()});
+        if let Some(r#ref) = r#ref {
+            body["ref"] = json!(r#ref);
+        } else if let Some(selector) = selector {
+            body["selector"] = json!(selector);
+        }
         let response = self
             .http
             .post(self.endpoint(&format!("/tabs/{tab_id}/click")))

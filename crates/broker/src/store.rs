@@ -45,7 +45,7 @@ use crate::payment::{
 use crate::state::PaymentState;
 
 /// Current schema version (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Longest accepted pet name.
 pub const MAX_PET_NAME_LEN: usize = 48;
@@ -67,8 +67,10 @@ pub struct StoredPayment {
     pub tab_id: String,
     /// Where each card value would go.
     pub fields: Vec<FieldSpec>,
-    /// The submit button selector.
+    /// The submit button selector (main frame).
     pub submit_selector: String,
+    /// The submit button Camofox ref (provider iframe, ADR 0010).
+    pub submit_ref: Option<String>,
     /// Set by a `succeeded` result review.
     pub order_reference: Option<OrderReference>,
     /// Why the payment is terminal.
@@ -101,6 +103,7 @@ impl StoredPayment {
             cart: self.cart.clone(),
             fields: self.fields.clone(),
             submit_selector: self.submit_selector.clone(),
+            submit_ref: self.submit_ref.clone(),
             tab_id: self.tab_id.clone(),
             approval_deadline: self.approval_deadline,
             order_reference: self.order_reference.clone(),
@@ -235,8 +238,8 @@ impl SqliteStore {
         let inserted = transaction.execute(
             "INSERT INTO payments (
                  payment_id, agent_id, idempotency_key, state, cart_json, tab_id,
-                 fields_json, submit_selector, approval_deadline, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                 fields_json, submit_selector, submit_ref, approval_deadline, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
             params![
                 payment_id.to_string(),
                 agent_id,
@@ -246,6 +249,7 @@ impl SqliteStore {
                 request.tab_id,
                 fields,
                 request.submit_selector,
+                request.submit_ref,
                 approval_deadline,
                 now,
             ],
@@ -656,7 +660,7 @@ impl SqliteStore {
 }
 
 const SELECT_COLUMNS: &str = "payment_id, agent_id, idempotency_key, state, cart_json, tab_id, \
-     fields_json, submit_selector, terminal_reason, order_reference, submit_attempted, \
+     fields_json, submit_selector, submit_ref, terminal_reason, order_reference, submit_attempted, \
      submitted_at, chosen_card, approval_deadline, created_at, updated_at";
 
 fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -745,6 +749,20 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
              PRAGMA user_version = 3;
              COMMIT;",
         )?;
+        version = 3;
+    }
+
+    if version == 3 {
+        // v4 (ADR 0010, till-55w): a payment may address the submit button of
+        // a provider iframe by Camofox ref instead of a main-frame selector.
+        // The column is nullable: existing rows keep their selector and read
+        // as "no ref".
+        connection.execute_batch(
+            "BEGIN;
+             ALTER TABLE payments ADD COLUMN submit_ref TEXT;
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
     }
 
     Ok(())
@@ -759,14 +777,15 @@ fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredPayment,
     let tab_id: String = row.get(5)?;
     let fields_json: String = row.get(6)?;
     let submit_selector: String = row.get(7)?;
-    let terminal_reason: Option<String> = row.get(8)?;
-    let order_reference: Option<String> = row.get(9)?;
-    let submit_attempted: i64 = row.get(10)?;
-    let submitted_at: Option<i64> = row.get(11)?;
-    let chosen_card: Option<String> = row.get(12)?;
-    let approval_deadline: i64 = row.get(13)?;
-    let created_at: i64 = row.get(14)?;
-    let updated_at: i64 = row.get(15)?;
+    let submit_ref: Option<String> = row.get(8)?;
+    let terminal_reason: Option<String> = row.get(9)?;
+    let order_reference: Option<String> = row.get(10)?;
+    let submit_attempted: i64 = row.get(11)?;
+    let submitted_at: Option<i64> = row.get(12)?;
+    let chosen_card: Option<String> = row.get(13)?;
+    let approval_deadline: i64 = row.get(14)?;
+    let created_at: i64 = row.get(15)?;
+    let updated_at: i64 = row.get(16)?;
 
     Ok(decode_payment(DecodedRow {
         payment_id,
@@ -777,6 +796,7 @@ fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredPayment,
         tab_id,
         fields_json,
         submit_selector,
+        submit_ref,
         terminal_reason,
         order_reference,
         submit_attempted,
@@ -797,6 +817,7 @@ struct DecodedRow {
     tab_id: String,
     fields_json: String,
     submit_selector: String,
+    submit_ref: Option<String>,
     terminal_reason: Option<String>,
     order_reference: Option<String>,
     submit_attempted: i64,
@@ -827,6 +848,7 @@ fn decode_payment(row: DecodedRow) -> Result<StoredPayment, StoreError> {
         tab_id: row.tab_id,
         fields,
         submit_selector: row.submit_selector,
+        submit_ref: row.submit_ref,
         order_reference: row.order_reference.and_then(|raw| {
             // Stored references were validated on write; a bad row degrades to
             // "no reference" instead of failing the read.
