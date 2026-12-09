@@ -147,8 +147,7 @@ impl CamofoxPort for CamofoxDriver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _submit_selector: &'a str,
-        _submit_ref: Option<&'a str>,
+        _submit: &'a broker::FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         if let Ok(mut clicks) = self.clicks.lock() {
             clicks.push(payment_id);
@@ -168,7 +167,7 @@ impl CamofoxPort for CamofoxDriver {
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [FieldSpec],
+        _fields: &'a [broker::Field],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async { Ok(png()) })
     }

@@ -133,16 +133,52 @@ pub enum FieldKind {
     BillingPostcode,
 }
 
+/// How to address one input — the parsed form of `FieldSpec`'s wire pair.
+///
+/// Rust's answer to "an Either type": a plain sum type. The wire DTO keeps
+/// the shapeless `selector`/`ref` pair because JSON is, but every internal
+/// signature carries this enum so "both" and "neither" are unrepresentable
+/// downstream (parse, don't validate — the conversion runs exactly once, at
+/// the engine's request validation).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FieldTarget {
+    /// A main-frame CSS selector.
+    Selector(
+        /// The selector itself, e.g. `#card_number`.
+        String,
+    ),
+    /// A Camofox ref from the agent's aria snapshot (e.g. `e1`), for a field
+    /// inside a cross-origin payment-provider iframe where no main-frame
+    /// selector can reach (ADR 0010). `buildRefs` descends into child frames
+    /// and names elements by role and accessible name, so the agent copies
+    /// `e1` out of `textbox "Card number" [e1]`.
+    Ref(
+        /// The ref itself.
+        String,
+    ),
+}
+
+/// One parsed field: where the value goes, and which card value belongs
+/// there. The port layer consumes these; the wire layer consumes
+/// [`FieldSpec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// Where to type.
+    pub target: FieldTarget,
+    /// What to type there.
+    pub field_kind: FieldKind,
+}
+
 /// A selector or a Camofox ref, plus the kind of value that belongs there.
 ///
-/// Exactly one of `selector` and `ref` is set (the engine enforces it):
+/// This is the *wire* form: JSON is shapeless, so the pair of optional keys
+/// is unavoidable here — but it is parsed into [`FieldTarget`] exactly once
+/// (at request validation) and nothing downstream ever sees the pair:
 ///
 /// * `selector` addresses an input in the **main frame** with a CSS selector;
 /// * `ref` addresses an input the agent saw in its aria snapshot, which is how
 ///   a **cross-origin payment-provider iframe** is reachable at all
-///   (ADR 0010). `buildRefs` descends into child frames and names elements by
-///   role and accessible name, so the agent copies `e1` out of
-///   `textbox "Card number" [e1]`.
+///   (ADR 0010).
 ///
 /// Neither form says *what* the value is — the broker resolves that from the
 /// card vault at fill time (AGENTS.md rule 6).
@@ -157,6 +193,28 @@ pub struct FieldSpec {
     /// inside a provider iframe where no main-frame selector can reach them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<String>,
+}
+
+impl FieldSpec {
+    /// Parse into the internal form: exactly one address, or an error naming
+    /// the rule (never the agent's own text).
+    ///
+    /// # Errors
+    ///
+    /// `&'static str` when both or neither of `selector`/`ref` is present.
+    pub fn parse(&self) -> Result<Field, &'static str> {
+        let selector = self.selector.trim();
+        let r#ref = self.r#ref.as_deref().map(str::trim).unwrap_or("");
+        let target = match (!selector.is_empty(), !r#ref.is_empty()) {
+            (true, false) => FieldTarget::Selector(selector.to_string()),
+            (false, true) => FieldTarget::Ref(r#ref.to_string()),
+            _ => return Err("each field needs exactly one of selector or ref"),
+        };
+        Ok(Field {
+            target,
+            field_kind: self.field_kind,
+        })
+    }
 }
 
 /// One line item of the agent-reported cart (shown to the human, spec §6).
@@ -212,6 +270,24 @@ pub struct NewPayment {
     /// provider iframe (ADR 0010).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submit_ref: Option<String>,
+}
+
+impl NewPayment {
+    /// Parse the submit button's address — exactly one form, same rule as
+    /// [`FieldSpec::parse`].
+    ///
+    /// # Errors
+    ///
+    /// `&'static str` when both or neither form is present.
+    pub fn submit_target(&self) -> Result<FieldTarget, &'static str> {
+        let selector = self.submit_selector.trim();
+        let r#ref = self.submit_ref.as_deref().map(str::trim).unwrap_or("");
+        match (!selector.is_empty(), !r#ref.is_empty()) {
+            (true, false) => Ok(FieldTarget::Selector(selector.to_string())),
+            (false, true) => Ok(FieldTarget::Ref(r#ref.to_string())),
+            _ => Err("exactly one of submit_selector or submit_ref is required"),
+        }
+    }
 }
 
 /// The human's result-review choice (spec §6).

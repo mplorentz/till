@@ -22,7 +22,8 @@
 use std::time::Duration;
 
 use broker::{
-    BoxFuture, CamofoxPort, CardFields, FieldKind, FieldSpec, FillRequest, PaymentId, PortError,
+    BoxFuture, CamofoxPort, CardFields, Field, FieldKind, FieldTarget, FillRequest, PaymentId,
+    PortError,
 };
 use tokio::time::{Instant, sleep};
 
@@ -118,19 +119,24 @@ pub(crate) const MASK_PLACEHOLDER: &str = "••••••••••••�
 ///
 /// Ref-addressed fields are deliberately excluded: `evaluate` cannot leave the
 /// main frame, so they are masked through `/type` instead.
-fn selectors(fields: &[FieldSpec]) -> Vec<String> {
+fn selectors(fields: &[Field]) -> Vec<String> {
     fields
         .iter()
-        .filter(|field| !field.selector.is_empty())
-        .map(|field| field.selector.clone())
+        .filter_map(|field| match &field.target {
+            FieldTarget::Selector(selector) => Some(selector.clone()),
+            FieldTarget::Ref(_) => None,
+        })
         .collect()
 }
 
 /// The refs of every field that is addressed by one (ADR 0010).
-fn refs(fields: &[FieldSpec]) -> Vec<String> {
+fn refs(fields: &[Field]) -> Vec<String> {
     fields
         .iter()
-        .filter_map(|field| field.r#ref.clone())
+        .filter_map(|field| match &field.target {
+            FieldTarget::Ref(r#ref) => Some(r#ref.clone()),
+            FieldTarget::Selector(_) => None,
+        })
         .collect()
 }
 
@@ -153,22 +159,13 @@ impl CamofoxPort for CamofoxFillEngine {
             // half-typed form (engine.rs `FillFailed`).
             for field in request.fields {
                 let value = value_for(field.field_kind, &card);
-                // A ref field lives inside a provider iframe, where no
+                // A ref target lives inside a provider iframe, where no
                 // main-frame selector reaches (ADR 0010). Same `/type`
                 // endpoint, same one-pass rule.
-                let typed = match field.r#ref.as_deref() {
-                    Some(r#ref) => {
-                        self.client
-                            .type_into_ref(request.tab_id, r#ref, value)
-                            .await
-                    }
-                    None => {
-                        self.client
-                            .type_into(request.tab_id, &field.selector, value)
-                            .await
-                    }
-                };
-                typed.map_err(port)?;
+                self.client
+                    .type_into(request.tab_id, &field.target, value)
+                    .await
+                    .map_err(port)?;
             }
             Ok(())
         })
@@ -178,16 +175,9 @@ impl CamofoxPort for CamofoxFillEngine {
         &'a self,
         _payment_id: PaymentId,
         tab_id: &'a str,
-        submit_selector: &'a str,
-        submit_ref: Option<&'a str>,
+        submit: &'a FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
-        Box::pin(async move {
-            let clicked = match submit_ref {
-                Some(r#ref) => self.client.click_ref(tab_id, r#ref).await,
-                None => self.client.click(tab_id, submit_selector).await,
-            };
-            clicked.map_err(port)
-        })
+        Box::pin(async move { self.client.click(tab_id, submit).await.map_err(port) })
     }
 
     fn wait_for_settle<'a>(
@@ -221,7 +211,7 @@ impl CamofoxPort for CamofoxFillEngine {
         &'a self,
         _payment_id: PaymentId,
         tab_id: &'a str,
-        fields: &'a [FieldSpec],
+        fields: &'a [Field],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async move {
             // Mask first: the image that leaves the broker must not contain a
@@ -244,7 +234,7 @@ impl CamofoxPort for CamofoxFillEngine {
             for r#ref in refs(fields) {
                 let _ = self
                     .client
-                    .type_into_ref(tab_id, &r#ref, MASK_PLACEHOLDER)
+                    .type_into(tab_id, &FieldTarget::Ref(r#ref), MASK_PLACEHOLDER)
                     .await;
             }
 

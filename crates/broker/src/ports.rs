@@ -41,7 +41,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::crypto::CardRecord;
-use crate::payment::{CardSummary, Cart, FieldSpec, PaymentId};
+use crate::payment::{CardSummary, Cart, Field, FieldTarget, PaymentId};
 
 /// A boxed future, so the port traits stay object-safe (`Arc<dyn CamofoxPort>`)
 /// without pulling in `async-trait`.
@@ -64,8 +64,9 @@ pub struct FillRequest<'a> {
     pub payment_id: PaymentId,
     /// The tab to fill.
     pub tab_id: &'a str,
-    /// Where each value goes.
-    pub fields: &'a [FieldSpec],
+    /// Where each value goes (parsed: exactly one address per field,
+    /// already checked at validation — the port never sees the wire pair).
+    pub fields: &'a [Field],
     /// The values themselves (the chosen card).
     pub card: &'a CardRecord,
 }
@@ -103,17 +104,14 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
     /// never retried (ADR 0005 Decision 2.1).
     fn fill_fields<'a>(&'a self, request: FillRequest<'a>) -> BoxFuture<'a, Result<(), PortError>>;
 
-    /// Click the submit button exactly once (spec §7).
-    ///
-    /// The button is addressed by `submit_ref` when the agent supplied one
-    /// (a button inside a provider iframe, ADR 0010) and by `submit_selector`
-    /// otherwise — never both.
+    /// Click the submit button exactly once (spec §7). The button is one
+    /// [`FieldTarget`] — a main-frame selector, or a ref for a button inside
+    /// a provider iframe (ADR 0010) — never a both/neither pair.
     fn click_submit<'a>(
         &'a self,
         payment_id: PaymentId,
         tab_id: &'a str,
-        submit_selector: &'a str,
-        submit_ref: Option<&'a str>,
+        submit: &'a FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>>;
 
     /// Wait for the page to settle after the submit click, with a broker-side
@@ -134,7 +132,7 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
         &'a self,
         payment_id: PaymentId,
         tab_id: &'a str,
-        fields: &'a [FieldSpec],
+        fields: &'a [Field],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>>;
 
     /// Wipe the payment page off the tab: navigate it to `about:blank`.

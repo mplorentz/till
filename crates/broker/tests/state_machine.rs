@@ -149,8 +149,7 @@ impl CamofoxPort for Driver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _submit_selector: &'a str,
-        _submit_ref: Option<&'a str>,
+        _submit: &'a broker::FieldTarget,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Self::record(&self.clicks, payment_id);
         let fails = self.click_fails.load(Ordering::Relaxed);
@@ -170,7 +169,7 @@ impl CamofoxPort for Driver {
         &'a self,
         payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [FieldSpec],
+        _fields: &'a [broker::Field],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         // One port method serves both screenshots (ADR 0009). Before the click
         // it is the approval capture (US-6); after it, the masked result

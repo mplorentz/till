@@ -33,7 +33,10 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::artifacts::{ArtifactKind, ScreenshotStore};
 use crate::crypto::CardCipher;
-use crate::payment::{CardId, NewPayment, Outcome, PaymentId, PaymentView, TerminalReason};
+use crate::payment::{
+    CardId, Field, FieldSpec, FieldTarget, NewPayment, Outcome, PaymentId, PaymentView,
+    TerminalReason,
+};
 use crate::ports::{ApprovalRequest, CamofoxPort, DiscordPort, FillRequest, ResultReviewRequest};
 use crate::state::{PaymentEvent, PaymentState};
 use crate::store::{SqliteStore, StoreError, StoredPayment, TransitionEffect, now_unix};
@@ -282,10 +285,14 @@ impl PaymentEngine {
     /// Every failure is swallowed and logged without a payload: the approval
     /// message still goes out, just without a picture.
     async fn capture_approval(&self, payment_id: PaymentId, request: &NewPayment) {
+        let Ok(fields) = validated(request).map(|parsed| parsed.fields) else {
+            // Unreachable post-validation, but never capture unmasked.
+            return;
+        };
         match self
             .inner
             .camofox
-            .capture_masked_result(payment_id, &request.tab_id, &request.fields)
+            .capture_masked_result(payment_id, &request.tab_id, &fields)
             .await
         {
             Ok(png) => {
@@ -669,6 +676,26 @@ impl PaymentEngine {
             return;
         }
 
+        // Parsed once per stage from the stored wire form (infallible in
+        // practice — validation already ran before anything was stored).
+        let Ok(ValidatedPayment {
+            fields: fill_fields,
+            submit,
+        }) = parse_targets(
+            &stored.fields,
+            &stored.submit_selector,
+            stored.submit_ref.as_deref(),
+        )
+        else {
+            self.finish(
+                payment_id,
+                PaymentState::Filling,
+                PaymentEvent::FillFailed,
+                TerminalReason::PreSubmitError,
+            );
+            return;
+        };
+
         // The card the human chose at the approval click. Without one there is
         // nothing to type, and nothing has been submitted yet.
         let Some(chosen) = stored.chosen_card else {
@@ -715,7 +742,7 @@ impl PaymentEngine {
             .fill_fields(FillRequest {
                 payment_id,
                 tab_id: &stored.tab_id,
-                fields: &stored.fields,
+                fields: &fill_fields,
                 card: &card,
             })
             .await;
@@ -753,12 +780,7 @@ impl PaymentEngine {
         let clicked = self
             .inner
             .camofox
-            .click_submit(
-                payment_id,
-                &stored.tab_id,
-                &stored.submit_selector,
-                stored.submit_ref.as_deref(),
-            )
+            .click_submit(payment_id, &stored.tab_id, &submit)
             .await;
 
         if clicked.is_err() {
@@ -788,6 +810,14 @@ impl PaymentEngine {
         // make the payment `ambiguous`. Let the page settle, then clear/mask the
         // payment fields before anything is captured (AGENTS.md rule 4) and
         // leave the masked artifact where the gateway can read it (ADR 0008).
+        let capture_fields = match parse_targets(
+            &stored.fields,
+            &stored.submit_selector,
+            stored.submit_ref.as_deref(),
+        ) {
+            Ok(parsed) => parsed.fields,
+            Err(_) => return, // unreachable post-validation; never capture unmasked
+        };
         // Every failure below is best-effort and logged without a payload.
         if self
             .inner
@@ -802,7 +832,7 @@ impl PaymentEngine {
         match self
             .inner
             .camofox
-            .capture_masked_result(payment_id, &stored.tab_id, &stored.fields)
+            .capture_masked_result(payment_id, &stored.tab_id, &capture_fields)
             .await
         {
             Ok(png) => {
@@ -952,10 +982,47 @@ impl PaymentEngine {
 /// A blank string counts as absent, so `{"selector": "", "ref": "e1"}` is a
 /// ref-only field and `{"selector": "#cvv", "ref": "e1"}` is rejected rather
 /// than silently preferring one (ADR 0010).
-fn exactly_one_target(selector: &str, reference: Option<&str>) -> bool {
-    let has_selector = !selector.trim().is_empty();
-    let has_ref = reference.is_some_and(|value| !value.trim().is_empty());
-    has_selector ^ has_ref
+/// The parsed form of a validated [`NewPayment`]: fields and submit button
+/// addressed by [`FieldTarget`] (parse, don't validate — PR #11 review).
+struct ValidatedPayment {
+    fields: Vec<Field>,
+    submit: FieldTarget,
+}
+
+/// Convert the wire pair into the sum type. Called at validation (where a
+/// failure rejects the request) and again from later stages that re-read the
+/// stored wire form; there the first call's success makes this infallible in
+/// practice, but the code stays total rather than `expect`-ing.
+fn validated(request: &NewPayment) -> Result<ValidatedPayment, EngineError> {
+    parse_targets(
+        &request.fields,
+        &request.submit_selector,
+        request.submit_ref.as_deref(),
+    )
+}
+
+fn parse_targets(
+    fields: &[FieldSpec],
+    submit_selector: &str,
+    submit_ref: Option<&str>,
+) -> Result<ValidatedPayment, EngineError> {
+    let submit_selector = submit_selector.trim();
+    let submit_ref = submit_ref.map(str::trim).unwrap_or("");
+    let submit = match (!submit_selector.is_empty(), !submit_ref.is_empty()) {
+        (true, false) => FieldTarget::Selector(submit_selector.to_string()),
+        (false, true) => FieldTarget::Ref(submit_ref.to_string()),
+        _ => {
+            return Err(EngineError::Invalid(
+                "exactly one of submit_selector or submit_ref is required",
+            ));
+        }
+    };
+    let fields = fields
+        .iter()
+        .map(FieldSpec::parse)
+        .collect::<Result<Vec<Field>, _>>()
+        .map_err(EngineError::Invalid)?;
+    Ok(ValidatedPayment { fields, submit })
 }
 
 /// Reject a request before anything is persisted.
@@ -975,22 +1042,13 @@ fn validate(agent_id: &str, request: &NewPayment) -> Result<(), EngineError> {
     if request.tab_id.trim().is_empty() {
         return Err(EngineError::Invalid("tab_id must not be empty"));
     }
-    if !exactly_one_target(&request.submit_selector, request.submit_ref.as_deref()) {
-        return Err(EngineError::Invalid(
-            "exactly one of submit_selector or submit_ref is required",
-        ));
-    }
+    // Parse, don't validate: the exactly-one rule is enforced once, here,
+    // by conversion into the sum type — everything downstream of
+    // `validated(request)` sees `FieldTarget`s and cannot represent a
+    // both/neither pair (review feedback on PR #11).
+    validated(request)?;
     if request.fields.is_empty() {
         return Err(EngineError::Invalid("fields must not be empty"));
-    }
-    if !request
-        .fields
-        .iter()
-        .all(|field| exactly_one_target(&field.selector, field.r#ref.as_deref()))
-    {
-        return Err(EngineError::Invalid(
-            "each field needs exactly one of selector or ref",
-        ));
     }
     let origin = request.cart.merchant_origin.trim();
     if !(origin.starts_with("https://") || origin.starts_with("http://")) {

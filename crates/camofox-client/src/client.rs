@@ -9,7 +9,7 @@
 //!
 //! * **Card digits leave through one method only.** [`CamofoxClient::type_into`]
 //!   is `pub(crate)`: the fill engine calls it, and nothing else can. Its ref
-//!   twin [`CamofoxClient::type_into_ref`] (ADR 0010) is `pub(crate)` for the
+//!   ref form (ADR 0010) is `pub(crate)` for the
 //!   same reason and hits the same endpoint.
 //! * **`evaluate` takes a [`DigitFreeExpression`].** It has no public
 //!   constructor outside [`crate::js`], whose builders embed selectors and no
@@ -32,6 +32,7 @@
 
 use std::time::Duration;
 
+use broker::FieldTarget;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
@@ -143,45 +144,23 @@ impl CamofoxClient {
     /// `pub(crate)`: [`crate::fill`] is the only caller, which is what keeps
     /// "card digits leave the broker exactly once, through the fill path"
     /// structural rather than a convention.
+    ///
+    /// A ref target rides the same `/type` endpoint for a field inside a
+    /// cross-origin provider iframe (ADR 0010) — the address is a sum type,
+    /// so there is no both/neither form to get wrong (PR #11 review).
     pub(crate) async fn type_into(
         &self,
         tab_id: &str,
-        selector: &str,
-        text: &str,
-    ) -> Result<(), CamofoxError> {
-        self.type_target(tab_id, Some(selector), None, text).await
-    }
-
-    /// `POST /tabs/:id/type` with a Camofox ref — the same fill primitive for a
-    /// field inside a cross-origin provider iframe (ADR 0010).
-    ///
-    /// Same endpoint, same bus guarantee, same crate-private visibility as
-    /// [`CamofoxClient::type_into`]: only [`crate::fill`] reaches it.
-    pub(crate) async fn type_into_ref(
-        &self,
-        tab_id: &str,
-        r#ref: &str,
-        text: &str,
-    ) -> Result<(), CamofoxError> {
-        self.type_target(tab_id, None, Some(r#ref), text).await
-    }
-
-    /// The one `/type` request builder: a selector **or** a ref, never both.
-    async fn type_target(
-        &self,
-        tab_id: &str,
-        selector: Option<&str>,
-        r#ref: Option<&str>,
+        target: &FieldTarget,
         text: &str,
     ) -> Result<(), CamofoxError> {
         let mut body = json!({
             "userId": self.config.user_id(),
             "text": text,
         });
-        if let Some(r#ref) = r#ref {
-            body["ref"] = json!(r#ref);
-        } else if let Some(selector) = selector {
-            body["selector"] = json!(selector);
+        match target {
+            FieldTarget::Ref(r#ref) => body["ref"] = json!(r#ref),
+            FieldTarget::Selector(selector) => body["selector"] = json!(selector),
         }
         let response = self
             .http
@@ -222,37 +201,18 @@ impl CamofoxClient {
         value.get("result").cloned().ok_or(CamofoxError::Response)
     }
 
-    /// `POST /tabs/:id/click` — click one element.
+    /// `POST /tabs/:id/click` — click one element, addressed by selector or
+    /// ref (a provider-iframe button, ADR 0010) — one sum-typed address, no
+    /// both/neither form (PR #11 review).
     ///
     /// # Errors
     ///
     /// [`CamofoxError`] on transport failure, refusal, or an unreadable body.
-    pub async fn click(&self, tab_id: &str, selector: &str) -> Result<(), CamofoxError> {
-        self.click_target(tab_id, Some(selector), None).await
-    }
-
-    /// `POST /tabs/:id/click` with a Camofox ref — a button inside a
-    /// cross-origin provider iframe (ADR 0010).
-    ///
-    /// # Errors
-    ///
-    /// [`CamofoxError`] on transport failure, refusal, or an unreadable body.
-    pub async fn click_ref(&self, tab_id: &str, r#ref: &str) -> Result<(), CamofoxError> {
-        self.click_target(tab_id, None, Some(r#ref)).await
-    }
-
-    /// The one `/click` request builder: a selector **or** a ref, never both.
-    async fn click_target(
-        &self,
-        tab_id: &str,
-        selector: Option<&str>,
-        r#ref: Option<&str>,
-    ) -> Result<(), CamofoxError> {
+    pub async fn click(&self, tab_id: &str, target: &FieldTarget) -> Result<(), CamofoxError> {
         let mut body = json!({"userId": self.config.user_id()});
-        if let Some(r#ref) = r#ref {
-            body["ref"] = json!(r#ref);
-        } else if let Some(selector) = selector {
-            body["selector"] = json!(selector);
+        match target {
+            FieldTarget::Ref(r#ref) => body["ref"] = json!(r#ref),
+            FieldTarget::Selector(selector) => body["selector"] = json!(selector),
         }
         let response = self
             .http
