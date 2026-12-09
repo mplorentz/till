@@ -39,8 +39,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::crypto::CardCipher;
 use crate::payment::{
-    CardId, CardSummary, Cart, FieldSpec, NewPayment, OrderReference, PaymentId, PaymentView,
-    TerminalReason,
+    CardId, CardSummary, Cart, FieldSpec, FieldTarget, NewPayment, OrderReference, PaymentId,
+    PaymentView, TerminalReason,
 };
 use crate::state::PaymentState;
 
@@ -67,10 +67,10 @@ pub struct StoredPayment {
     pub tab_id: String,
     /// Where each card value would go.
     pub fields: Vec<FieldSpec>,
-    /// The submit button selector (main frame).
-    pub submit_selector: String,
-    /// The submit button Camofox ref (provider iframe, ADR 0010).
-    pub submit_ref: Option<String>,
+    /// The submit button — one address (selector or ref, ADR 0010). Derived
+    /// from the v4 columns at load; invalid pairs cannot reach the store
+    /// (validation + strict serde run first), so the load is total.
+    pub submit: FieldTarget,
     /// Set by a `succeeded` result review.
     pub order_reference: Option<OrderReference>,
     /// Why the payment is terminal.
@@ -102,8 +102,8 @@ impl StoredPayment {
             state: self.state,
             cart: self.cart.clone(),
             fields: self.fields.clone(),
-            submit_selector: self.submit_selector.clone(),
-            submit_ref: self.submit_ref.clone(),
+            submit_selector: submit_selector_of(&self.submit),
+            submit_ref: submit_ref_of(&self.submit),
             tab_id: self.tab_id.clone(),
             approval_deadline: self.approval_deadline,
             order_reference: self.order_reference.clone(),
@@ -248,8 +248,8 @@ impl SqliteStore {
                 cart,
                 request.tab_id,
                 fields,
-                request.submit_selector,
-                request.submit_ref,
+                submit_selector_of(&request.submit),
+                submit_ref_of(&request.submit),
                 approval_deadline,
                 now,
             ],
@@ -768,6 +768,42 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The v4 `submit_selector` column value for one address.
+fn submit_selector_of(submit: &FieldTarget) -> String {
+    match submit {
+        FieldTarget::Selector(selector) => selector.clone(),
+        FieldTarget::Ref(_) => String::new(),
+    }
+}
+
+/// The v4 `submit_ref` column value for one address.
+fn submit_ref_of(submit: &FieldTarget) -> Option<String> {
+    match submit {
+        FieldTarget::Selector(_) => None,
+        FieldTarget::Ref(r#ref) => Some(r#ref.clone()),
+    }
+}
+
+/// Derive the address from the v4 column pair. Rows written by this build
+/// always carry exactly one form; a hand-corrupted pair is a decode error,
+/// never a guess.
+fn derive_submit(
+    submit_selector: String,
+    submit_ref: Option<String>,
+) -> rusqlite::Result<FieldTarget> {
+    let selector = submit_selector.trim();
+    let r#ref = submit_ref.as_deref().map(str::trim).unwrap_or("");
+    match (!selector.is_empty(), !r#ref.is_empty()) {
+        (true, false) => Ok(FieldTarget::Selector(selector.to_string())),
+        (false, true) => Ok(FieldTarget::Ref(r#ref.to_string())),
+        _ => Err(rusqlite::Error::FromSqlConversionFailure(
+            8,
+            rusqlite::types::Type::Text,
+            Box::from("submit pair carries no single address"),
+        )),
+    }
+}
+
 fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredPayment, StoreError>> {
     let payment_id: String = row.get(0)?;
     let agent_id: String = row.get(1)?;
@@ -847,8 +883,8 @@ fn decode_payment(row: DecodedRow) -> Result<StoredPayment, StoreError> {
         cart,
         tab_id: row.tab_id,
         fields,
-        submit_selector: row.submit_selector,
-        submit_ref: row.submit_ref,
+        submit: derive_submit(row.submit_selector, row.submit_ref)
+            .map_err(|_| StoreError::Corrupt("submit pair carries no single address"))?,
         order_reference: row.order_reference.and_then(|raw| {
             // Stored references were validated on write; a bad row degrades to
             // "no reference" instead of failing the read.

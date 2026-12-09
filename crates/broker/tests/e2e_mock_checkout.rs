@@ -38,8 +38,9 @@ use std::time::Duration;
 
 use broker::{
     ApprovalRequest, ArtifactKind, BoxFuture, CamofoxPort, CardCipher, CardRecord, Cart, CartItem,
-    DiscordPort, EngineConfig, FieldKind, FieldSpec, NewPayment, Outcome, PaymentEngine, PaymentId,
-    PaymentState, PortError, ResultReviewRequest, ScreenshotStore, SqliteStore,
+    DiscordPort, EngineConfig, FieldKind, FieldSpec, FieldTarget, NewPayment, Outcome,
+    PaymentEngine, PaymentId, PaymentState, PortError, ResultReviewRequest, ScreenshotStore,
+    SqliteStore,
 };
 use camofox_client::{CamofoxClient, CamofoxConfig, CamofoxFillEngine, SettleConfig};
 use mock_checkout::Config as MockConfig;
@@ -155,24 +156,20 @@ fn request(key: &str, tab_id: &str) -> NewPayment {
         // every field is rendered as `<input id="{field_kind}" name="{field_kind}">`,
         // and the pay button is `<button id="submit" type="submit">`).
         fields: vec![
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#card_number".to_string(),
                 field_kind: FieldKind::CardNumber,
-                r#ref: None,
             },
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#expiry".to_string(),
                 field_kind: FieldKind::Expiry,
-                r#ref: None,
             },
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#cvv".to_string(),
                 field_kind: FieldKind::Cvv,
-                r#ref: None,
             },
         ],
-        submit_selector: "#submit".to_string(),
-        submit_ref: None,
+        submit: FieldTarget::Selector("#submit".to_string()),
     }
 }
 
@@ -395,24 +392,20 @@ fn iframe_request(key: &str, tab_id: &str) -> NewPayment {
             currency: "USD".to_string(),
         },
         fields: vec![
-            FieldSpec {
-                selector: String::new(),
+            FieldSpec::Ref {
+                r#ref: "e1".to_string(),
                 field_kind: FieldKind::CardNumber,
-                r#ref: Some("e1".to_string()),
             },
-            FieldSpec {
-                selector: String::new(),
+            FieldSpec::Ref {
+                r#ref: "e2".to_string(),
                 field_kind: FieldKind::Expiry,
-                r#ref: Some("e2".to_string()),
             },
-            FieldSpec {
-                selector: String::new(),
+            FieldSpec::Ref {
+                r#ref: "e3".to_string(),
                 field_kind: FieldKind::Cvv,
-                r#ref: Some("e3".to_string()),
             },
         ],
-        submit_selector: String::new(),
-        submit_ref: Some("e4".to_string()),
+        submit: FieldTarget::Ref("e4".to_string()),
     }
 }
 

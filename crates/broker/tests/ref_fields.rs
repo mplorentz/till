@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use broker::{
     BoxFuture, CamofoxPort, CardCipher, CardRecord, Cart, CartItem, DiscordPort, EngineConfig,
-    EngineError, FieldKind, FieldSpec, FillRequest, NewPayment, PaymentEngine, PaymentId,
+    FieldKind, FieldSpec, FieldTarget, FillRequest, NewPayment, PaymentEngine, PaymentId,
     PortError, ScreenshotStore, SqliteStore,
 };
 
@@ -63,7 +63,7 @@ impl CamofoxPort for Driver {
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [broker::Field],
+        _fields: &'a [broker::FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async { Ok(vec![0x89, b'P', b'N', b'G']) })
     }
@@ -137,24 +137,20 @@ fn ref_request(key: &str) -> NewPayment {
         tab_id: "tab-1".to_string(),
         cart: cart(),
         fields: vec![
-            FieldSpec {
-                selector: String::new(),
+            FieldSpec::Ref {
+                r#ref: "e1".to_string(),
                 field_kind: FieldKind::CardNumber,
-                r#ref: Some("e1".to_string()),
             },
-            FieldSpec {
-                selector: String::new(),
+            FieldSpec::Ref {
+                r#ref: "e2".to_string(),
                 field_kind: FieldKind::Expiry,
-                r#ref: Some("e2".to_string()),
             },
-            FieldSpec {
-                selector: String::new(),
+            FieldSpec::Ref {
+                r#ref: "e3".to_string(),
                 field_kind: FieldKind::Cvv,
-                r#ref: Some("e3".to_string()),
             },
         ],
-        submit_selector: String::new(),
-        submit_ref: Some("e4".to_string()),
+        submit: FieldTarget::Ref("e4".to_string()),
     }
 }
 
@@ -202,13 +198,6 @@ impl Harness {
 
 /// The error a rejected request must produce: static text, no echo of the
 /// agent's own input (AGENTS.md rule 1).
-fn assert_invalid(outcome: Result<broker::CreateOutcome, EngineError>) {
-    match outcome {
-        Err(EngineError::Invalid(_)) => {}
-        other => panic!("expected EngineError::Invalid, got {other:?}"),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The contract: exactly one address per element
 // ---------------------------------------------------------------------------
@@ -224,15 +213,12 @@ async fn ref_only_field_is_accepted_and_persisted() -> TestResult<()> {
 
     let view = harness.engine.view(created.payment_id)?;
     assert_eq!(
-        view.fields
-            .iter()
-            .map(|field| field.r#ref.clone())
-            .collect::<Vec<_>>(),
-        vec![
-            Some("e1".to_string()),
-            Some("e2".to_string()),
-            Some("e3".to_string())
-        ],
+        serde_json::to_value(&view.fields)?,
+        serde_json::json!([
+            { "ref": "e1", "field_kind": "card_number" },
+            { "ref": "e2", "field_kind": "expiry" },
+            { "ref": "e3", "field_kind": "cvv" },
+        ]),
         "a ref-only payment keeps its refs on the way back out"
     );
     assert_eq!(
@@ -246,43 +232,49 @@ async fn ref_only_field_is_accepted_and_persisted() -> TestResult<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn field_with_neither_selector_nor_ref_is_rejected() -> TestResult<()> {
-    let harness = harness("field-neither")?;
-    let mut request = ref_request("neither-key");
-    request.fields[0].r#ref = None;
-
-    assert_invalid(harness.engine.create_payment(AGENT, request).await);
-
-    harness.cleanup();
-    Ok(())
+/// A both/neither address can no longer be *constructed* — `FieldSpec` and
+/// `FieldTarget` are sum types. What remains to test is that the wire still
+/// rejects those documents before they ever become a value.
+#[test]
+fn field_with_neither_selector_nor_ref_is_rejected_on_the_wire() {
+    let neither = serde_json::json!({ "field_kind": "card_number" });
+    assert!(serde_json::from_value::<FieldSpec>(neither).is_err());
 }
 
-#[tokio::test]
-async fn field_with_both_selector_and_ref_is_rejected() -> TestResult<()> {
-    let harness = harness("field-both")?;
-    let mut request = ref_request("both-key");
-    request.fields[0].selector = "#card_number".to_string();
-
-    assert_invalid(harness.engine.create_payment(AGENT, request).await);
-
-    harness.cleanup();
-    Ok(())
+#[test]
+fn field_with_both_selector_and_ref_is_rejected_on_the_wire() {
+    let both =
+        serde_json::json!({ "selector": "#card_number", "ref": "e1", "field_kind": "card_number" });
+    assert!(serde_json::from_value::<FieldSpec>(both).is_err());
 }
 
-#[tokio::test]
-async fn submit_needs_exactly_one_of_selector_or_ref() -> TestResult<()> {
-    let harness = harness("submit-xor")?;
+#[test]
+fn submit_needs_exactly_one_of_selector_or_ref_on_the_wire() {
+    assert!(serde_json::from_value::<FieldTarget>(serde_json::json!({})).is_err());
+    assert!(
+        serde_json::from_value::<FieldTarget>(
+            serde_json::json!({ "selector": "#pay", "ref": "e4" })
+        )
+        .is_err()
+    );
+}
 
-    let mut both = ref_request("submit-both");
-    both.submit_selector = "#pay".to_string();
-    assert_invalid(harness.engine.create_payment(AGENT, both).await);
-
-    let mut neither = ref_request("submit-neither");
-    neither.submit_ref = None;
-    assert_invalid(harness.engine.create_payment(AGENT, neither).await);
-
-    harness.cleanup();
+#[test]
+fn field_wire_form_is_unchanged() -> TestResult<()> {
+    assert_eq!(
+        serde_json::to_value(FieldSpec::Selector {
+            selector: "#card_number".to_string(),
+            field_kind: FieldKind::CardNumber,
+        })?,
+        serde_json::json!({ "selector": "#card_number", "field_kind": "card_number" })
+    );
+    assert_eq!(
+        serde_json::to_value(FieldSpec::Ref {
+            r#ref: "e1".to_string(),
+            field_kind: FieldKind::CardNumber,
+        })?,
+        serde_json::json!({ "ref": "e1", "field_kind": "card_number" })
+    );
     Ok(())
 }
 
@@ -299,18 +291,14 @@ async fn submit_ref_survives_store_round_trip_and_migration() -> TestResult<()> 
     // schema is at the version this change introduced.
     let reopened = SqliteStore::open(&harness.path)?;
     let stored = reopened.load(created.payment_id)?;
-    assert_eq!(stored.submit_ref.as_deref(), Some("e4"));
+    assert_eq!(stored.submit, FieldTarget::Ref("e4".to_string()));
     assert_eq!(
-        stored
-            .fields
-            .iter()
-            .map(|field| field.r#ref.clone())
-            .collect::<Vec<_>>(),
-        vec![
-            Some("e1".to_string()),
-            Some("e2".to_string()),
-            Some("e3".to_string())
-        ],
+        serde_json::to_value(&stored.fields)?,
+        serde_json::json!([
+            { "ref": "e1", "field_kind": "card_number" },
+            { "ref": "e2", "field_kind": "expiry" },
+            { "ref": "e3", "field_kind": "cvv" },
+        ]),
         "the refs ride `fields_json` and decode unchanged"
     );
 
@@ -324,19 +312,20 @@ async fn submit_ref_survives_store_round_trip_and_migration() -> TestResult<()> 
     // "no ref", so the older shape keeps working.
     let selector_only = NewPayment {
         idempotency_key: "selector-key".to_string(),
-        submit_ref: None,
-        submit_selector: "#pay".to_string(),
-        fields: vec![FieldSpec {
+        submit: FieldTarget::Selector("#pay".to_string()),
+        fields: vec![FieldSpec::Selector {
             selector: "#card_number".to_string(),
             field_kind: FieldKind::CardNumber,
-            r#ref: None,
         }],
         ..ref_request("selector-key")
     };
     let legacy = harness.engine.create_payment(AGENT, selector_only).await?;
     let stored_legacy = harness.store.load(legacy.payment_id)?;
-    assert_eq!(stored_legacy.submit_ref, None);
-    assert_eq!(stored_legacy.submit_selector, "#pay");
+    assert_eq!(
+        stored_legacy.submit,
+        FieldTarget::Selector("#pay".to_string()),
+        "a selector-only payment reads back as a selector address"
+    );
 
     harness.cleanup();
     Ok(())

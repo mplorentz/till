@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use broker::{
     ApprovalRequest, ArtifactKind, BoxFuture, CamofoxPort, CardCipher, CardRecord, Cart, CartItem,
-    DiscordPort, EngineConfig, FieldKind, FieldSpec, FillRequest, NewPayment, Outcome,
+    DiscordPort, EngineConfig, FieldKind, FieldSpec, FieldTarget, FillRequest, NewPayment, Outcome,
     PaymentEngine, PaymentEvent, PaymentId, PaymentState, PortError, ResultReviewRequest,
     ScreenshotStore, SqliteStore, TransitionEffect,
 };
@@ -128,7 +128,7 @@ impl CamofoxPort for Driver {
         &'a self,
         _payment_id: PaymentId,
         _tab_id: &'a str,
-        _fields: &'a [broker::Field],
+        _fields: &'a [broker::FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         // One port method serves both screenshots (ADR 0009): before the click
         // it is the approval capture, after it the masked result capture.
@@ -322,19 +322,16 @@ fn request(key: &str) -> NewPayment {
             currency: "USD".to_string(),
         },
         fields: vec![
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#card".to_string(),
                 field_kind: FieldKind::CardNumber,
-                r#ref: None,
             },
-            FieldSpec {
+            FieldSpec::Selector {
                 selector: "#cvv".to_string(),
                 field_kind: FieldKind::Cvv,
-                r#ref: None,
             },
         ],
-        submit_selector: "#pay".to_string(),
-        submit_ref: None,
+        submit: FieldTarget::Selector("#pay".to_string()),
     }
 }
 

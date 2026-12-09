@@ -77,7 +77,8 @@ def build_new_payment(
     """Assemble the ``POST /payments`` body (``NewPayment``, spec §5).
 
     The result has exactly the broker's five keys — ``idempotency_key``,
-    ``tab_id``, ``cart``, ``fields``, ``submit_selector`` — plus ``submit_ref``
+    ``tab_id``, ``cart``, ``fields`` — plus ``submit`` as one nested
+    ``{"selector": ...}`` / ``{"ref": ...}`` address (the broker's Either)
     when the pay button lives inside a provider iframe (ADR 0010). Every
     ``fields`` entry carries only ``field_kind`` and exactly one of ``selector``
     or ``ref``.
@@ -104,10 +105,12 @@ def build_new_payment(
         "cart": _normalize_cart(cart),
         "fields": _normalize_fields(fields),
     }
+    # Wire form: one nested one-key object, {"submit": {"selector": ...}} or
+    # {"submit": {"ref": ...}} — the broker's Either (review, PR #11).
     if has_selector:
-        body["submit_selector"] = _require_text("submit_selector", submit_selector)
+        body["submit"] = {"selector": _require_text("submit_selector", submit_selector)}
     else:
-        body["submit_ref"] = _require_text("submit_ref", submit_ref)
+        body["submit"] = {"ref": _require_text("submit_ref", submit_ref)}
     return body
 
 

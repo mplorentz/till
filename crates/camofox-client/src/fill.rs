@@ -22,7 +22,7 @@
 use std::time::Duration;
 
 use broker::{
-    BoxFuture, CamofoxPort, CardFields, Field, FieldKind, FieldTarget, FillRequest, PaymentId,
+    BoxFuture, CamofoxPort, CardFields, FieldKind, FieldSpec, FieldTarget, FillRequest, PaymentId,
     PortError,
 };
 use tokio::time::{Instant, sleep};
@@ -119,23 +119,23 @@ pub(crate) const MASK_PLACEHOLDER: &str = "••••••••••••�
 ///
 /// Ref-addressed fields are deliberately excluded: `evaluate` cannot leave the
 /// main frame, so they are masked through `/type` instead.
-fn selectors(fields: &[Field]) -> Vec<String> {
+fn selectors(fields: &[FieldSpec]) -> Vec<String> {
     fields
         .iter()
-        .filter_map(|field| match &field.target {
-            FieldTarget::Selector(selector) => Some(selector.clone()),
-            FieldTarget::Ref(_) => None,
+        .filter_map(|field| match field {
+            FieldSpec::Selector { selector, .. } => Some(selector.clone()),
+            FieldSpec::Ref { .. } => None,
         })
         .collect()
 }
 
 /// The refs of every field that is addressed by one (ADR 0010).
-fn refs(fields: &[Field]) -> Vec<String> {
+fn refs(fields: &[FieldSpec]) -> Vec<String> {
     fields
         .iter()
-        .filter_map(|field| match &field.target {
-            FieldTarget::Ref(r#ref) => Some(r#ref.clone()),
-            FieldTarget::Selector(_) => None,
+        .filter_map(|field| match field {
+            FieldSpec::Ref { r#ref, .. } => Some(r#ref.clone()),
+            FieldSpec::Selector { .. } => None,
         })
         .collect()
 }
@@ -158,12 +158,12 @@ impl CamofoxPort for CamofoxFillEngine {
             // so the engine can go `aborted_before_submit` rather than submit a
             // half-typed form (engine.rs `FillFailed`).
             for field in request.fields {
-                let value = value_for(field.field_kind, &card);
+                let value = value_for(field.field_kind(), &card);
                 // A ref target lives inside a provider iframe, where no
                 // main-frame selector reaches (ADR 0010). Same `/type`
                 // endpoint, same one-pass rule.
                 self.client
-                    .type_into(request.tab_id, &field.target, value)
+                    .type_into(request.tab_id, &field.target(), value)
                     .await
                     .map_err(port)?;
             }
@@ -211,7 +211,7 @@ impl CamofoxPort for CamofoxFillEngine {
         &'a self,
         _payment_id: PaymentId,
         tab_id: &'a str,
-        fields: &'a [Field],
+        fields: &'a [FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
         Box::pin(async move {
             // Mask first: the image that leaves the broker must not contain a

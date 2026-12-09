@@ -82,8 +82,10 @@ the selector.**
   defaults to `""` so a ref-only entry decodes, and `ref` is
   `skip_serializing_if = "Option::is_none"` so selector-only payments keep their
   existing wire shape.
-- `NewPayment` / `PaymentView` gain `submit_ref: Option<String>` beside
-  `submit_selector`.
+- `NewPayment` carries one `submit: FieldTarget` (either `{"selector": …}` or
+  `{"ref": …}` on the wire — a sum type, not a both/neither pair; PR #11
+  review). `PaymentView` keeps the flat `submit_selector`/`submit_ref` echo
+  for the agent's convenience.
 - The engine enforces **exactly one** of the pair, per field and for the submit
   button (`engine::exactly_one_target`). Blank counts as absent, so
   `{"selector": "", "ref": "e1"}` is a ref field and

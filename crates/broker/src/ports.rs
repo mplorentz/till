@@ -41,7 +41,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::crypto::CardRecord;
-use crate::payment::{CardSummary, Cart, Field, FieldTarget, PaymentId};
+use crate::payment::{CardSummary, Cart, FieldSpec, FieldTarget, PaymentId};
 
 /// A boxed future, so the port traits stay object-safe (`Arc<dyn CamofoxPort>`)
 /// without pulling in `async-trait`.
@@ -66,7 +66,7 @@ pub struct FillRequest<'a> {
     pub tab_id: &'a str,
     /// Where each value goes (parsed: exactly one address per field,
     /// already checked at validation — the port never sees the wire pair).
-    pub fields: &'a [Field],
+    pub fields: &'a [FieldSpec],
     /// The values themselves (the chosen card).
     pub card: &'a CardRecord,
 }
@@ -132,7 +132,7 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
         &'a self,
         payment_id: PaymentId,
         tab_id: &'a str,
-        fields: &'a [Field],
+        fields: &'a [FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>>;
 
     /// Wipe the payment page off the tab: navigate it to `about:blank`.

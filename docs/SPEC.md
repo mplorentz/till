@@ -125,7 +125,9 @@ owns all state.
   agent's aria snapshot (e.g. `e1` from `textbox "Card number" [e1]`)
   when the field lives inside a cross-origin payment-provider iframe
   (ADR 0010). The broker supplies the values; the agent never sees them.
-- `submit_selector` | `submit_ref`: the final pay button, addressed the
+- `submit_selector` | `submit_ref`: the final pay button (tool parameters; on
+  the wire the plugin sends one nested address, `"submit": {"selector": …}` or
+  `"submit": {"ref": …}` — the broker's Either type, PR #11 review), addressed the
   same way — exactly one of the two. A Stripe-style checkout usually
   keeps both the card fields and the pay button inside the provider
   frame, where no main-frame selector can reach.

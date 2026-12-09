@@ -46,7 +46,7 @@ pub use crypto::{CardCipher, CardFields, CardRecord, CryptoError};
 pub use engine::{CreateOutcome, DecisionResult, EngineConfig, EngineError, PaymentEngine};
 pub use http::{AppState, CreateResponse, router};
 pub use payment::{
-    CardId, CardSummary, Cart, CartItem, Field, FieldKind, FieldSpec, FieldTarget, InvalidCardId,
+    CardId, CardSummary, Cart, CartItem, FieldKind, FieldSpec, FieldTarget, InvalidCardId,
     InvalidOrderReference, NewPayment, OrderReference, Outcome, OutcomeKind, PaymentId,
     PaymentView, TerminalReason,
 };

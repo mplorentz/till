@@ -97,7 +97,7 @@ class RegisterTest(unittest.TestCase):
         body = self.broker.requests[0].body
         self.assertEqual(
             set(body),
-            {"idempotency_key", "tab_id", "cart", "fields", "submit_selector"},
+            {"idempotency_key", "tab_id", "cart", "fields", "submit"},
         )
         self.assertEqual(
             [set(field) for field in body["fields"]],
@@ -155,7 +155,7 @@ class RegisterTest(unittest.TestCase):
         body = self.broker.requests[0].body
         self.assertEqual(
             set(body),
-            {"idempotency_key", "tab_id", "cart", "fields", "submit_ref"},
+            {"idempotency_key", "tab_id", "cart", "fields", "submit"},
         )
         self.assertEqual(
             body["fields"],
@@ -165,7 +165,7 @@ class RegisterTest(unittest.TestCase):
                 {"field_kind": "cvv", "ref": "e3"},
             ],
         )
-        self.assertEqual(body["submit_ref"], "e4")
+        self.assertEqual(body["submit"], {"ref": "e4"})
 
 
 if __name__ == "__main__":

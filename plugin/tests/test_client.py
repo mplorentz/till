@@ -68,7 +68,6 @@ class FieldSmugglingTest(unittest.TestCase):
             "currency": "AUD",
         },
         "tab_id": "tab-7",
-        "submit_selector": "#pay-now",
         "idempotency_key": "cart-42-attempt-1",
     }
 
@@ -83,6 +82,7 @@ class FieldSmugglingTest(unittest.TestCase):
         with self.assertRaises(ToolInputError) as caught:
             build_new_payment(
                 **self.BASE,
+                submit_selector="#pay-now",
                 fields=[{"selector": "#nickname", "field_kind": "nickname"}],
             )
         self.assertIn("field_kind", str(caught.exception))
@@ -123,7 +123,7 @@ class RefAddressingTest(unittest.TestCase):
             submit_ref="e4",
             fields=[{"ref": "e1", "field_kind": "card_number"}],
         )
-        self.assertEqual(body["submit_ref"], "e4")
+        self.assertEqual(body["submit"], {"ref": "e4"})
         self.assertNotIn("submit_selector", body)
 
     def test_field_with_both_selector_and_ref_is_rejected(self) -> None:
