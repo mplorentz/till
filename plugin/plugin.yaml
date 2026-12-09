@@ -1,0 +1,31 @@
+# Hermes plugin manifest — the till payment broker's agent tools (spec §5).
+#
+# The plugin is a thin authenticated HTTP client for the broker: it supplies
+# selectors and a cart summary, and never sees a card value. All payment state,
+# approval, fill and submit happen inside the broker (docs/SPEC.md §2, §7).
+name: till-payments
+version: 0.1.0
+description: >-
+  Buy on the user's behalf through the till payment broker: request a payment,
+  wait for a human to approve or decline it in Discord, and report the
+  classified outcome. The plugin supplies selectors only — the broker supplies
+  card values after approval.
+
+entrypoint: __init__.py:register
+
+# Skill text the agent must follow, relative to this directory. It carries the
+# retry rules from docs/SPEC.md US-3, US-4 and US-5 verbatim: ambiguous → never
+# auto-retry; approval_timeout / aborted_before_submit → offer a restart from
+# the event page; declined → hard stop.
+skill: skill.md
+
+provides_tools:
+  - request_payment
+  - wait_for_payment
+  - get_payment
+
+# Both variables are required. There is no default for either: the plugin fails
+# closed rather than guess an address or call the broker anonymously (ADR 0006).
+env:
+  TILL_BROKER_URL: "Base URL of the till broker, e.g. http://till:8080."
+  TILL_AGENT_API_KEY: "This agent's broker API key."

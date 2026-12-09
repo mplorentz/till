@@ -1,0 +1,63 @@
+"""The skill text encodes the three retry rules verbatim (acceptance criterion 2).
+
+The rules are the safety-critical part of this plugin: US-3 (never auto-retry an
+ambiguous payment), US-4 (a pre-submit failure is recoverable, offer a restart),
+US-5 (a declined payment is a hard stop). They are asserted against the shipped
+``skill.md`` and against the text the plugin hands the host, so the file and the
+registration cannot drift apart.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import plugin
+
+#: The phrases that must appear verbatim, per docs/SPEC.md US-3/4/5 and the
+#: converged design in bead till-wmb.
+REQUIRED_PHRASES = (
+    # US-3 — the user must be told the money may have moved.
+    "the payment may have gone through — please check your\nstatement / the merchant before we try again.",
+    "NEVER auto-retry.",
+    # US-4 — a pre-submit stop is restartable from the event page.
+    "`approval_timeout` / `aborted_before_submit` — nothing was submitted",
+    "Offer to restart the\ncheckout from the event page",
+    # US-5 — a decline is final until the user says otherwise.
+    "`declined` — hard stop",
+    "Do not retry without an explicit new instruction from the\nuser.",
+)
+
+
+def normalize(text: str) -> str:
+    """Collapse wrapped lines so a phrase match does not depend on line width."""
+    return " ".join(text.split())
+
+
+class SkillTextTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = normalize(plugin.SKILL_TEXT)
+
+    def test_skill_encodes_three_retry_rules_verbatim(self) -> None:
+        missing = [
+            phrase
+            for phrase in REQUIRED_PHRASES
+            if normalize(phrase) not in self.text
+        ]
+        self.assertEqual(missing, [], f"skill.md is missing {missing}")
+
+    def test_skill_text_is_the_shipped_file(self) -> None:
+        self.assertEqual(plugin.SKILL_TEXT, plugin.SKILL_PATH.read_text(encoding="utf-8"))
+
+    def test_skill_forbids_sleeping_polls_and_field_values(self) -> None:
+        self.assertIn("not *sleep*", self.text)
+        self.assertIn("never pass a value into", self.text.lower())
+
+    def test_skill_pauses_tab_churn_while_payment_is_open(self) -> None:
+        # Spike finding D: the payment tab lives in the agent's tab group;
+        # the browser recycles oldest tabs per group when the limit is hit.
+        self.assertIn("leave the browser alone", self.text)
+        self.assertIn("payment is open", self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

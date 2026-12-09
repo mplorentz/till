@@ -2,6 +2,10 @@
 /target
 **/*.rs.bk
 
+# Python (the Hermes plugin in plugin/)
+__pycache__/
+*.py[cod]
+
 # Environment / secrets — never commit
 .env
 .env.*
