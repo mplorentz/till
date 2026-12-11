@@ -30,7 +30,12 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked | tee "$RUNNER_TEMP/tests.log"
+
+      # US-14, runtime half: nothing the suite prints may carry a card value
+      # (the live stack's logs and database are audited by `script/e2e`).
+      - name: Redaction audit (US-14)
+        run: ./script/redaction-audit "$RUNNER_TEMP/tests.log"
 
       - name: Hermes plugin tests
         run: python3 -m unittest discover -s plugin -t .

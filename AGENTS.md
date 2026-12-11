@@ -72,9 +72,11 @@ so the state machine is testable without either.
 ## Commands
 
 ```bash
-./script/checks          # what CI runs: fmt --check, clippy -D warnings, tests
+./script/checks          # what CI runs: fmt --check, clippy -D warnings, tests,
+                         # the card-digit audits, the Hermes plugin tests
 cargo test --workspace
 cargo run -p mock-checkout
+./script/e2e             # the live matrix (real browser + mock stack); not in CI
 ```
 
 ## Working rules

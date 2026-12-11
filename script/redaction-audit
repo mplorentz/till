@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# US-14 / ADR 0002 runtime audit: card digits must never reach a log, a
+# database, a counter file or anything else a running stack produced.
+#
+# `script/no-card-digits` audits committed source. This script audits the other
+# half: container logs, the broker's SQLite database (and its WAL), the mock
+# site's counter file, captured test output. The rule is the same — a card
+# number is a run of 13–19 digits, so any such run is a leak until proven
+# otherwise.
+#
+# Usage:
+#   ./script/redaction-audit <path>...    # files or directories
+#
+# Invoked by `script/checks` (over the test suite's own output, in CI) and by
+# `script/e2e` (over the live stack's logs and database).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "$#" -eq 0 ]; then
+  echo "redaction-audit: nothing to scan — pass log files, *.db, or a directory" >&2
+  exit 2
+fi
+
+# Same shape as script/no-card-digits: a PAN is 13–19 consecutive digits.
+PATTERN='[0-9]{13,19}'
+
+# Missing paths are not a failure: a SQLite WAL only exists while the database
+# is open, and a container that is not running has no log to give.
+targets=()
+for path in "$@"; do
+  if [ -e "$path" ]; then
+    targets+=("$path")
+  else
+    echo "redaction-audit: skipping missing path $path" >&2
+  fi
+done
+
+if [ "${#targets[@]}" -eq 0 ]; then
+  echo "redaction-audit: nothing to scan after skipping missing paths" >&2
+  exit 2
+fi
+
+if command -v rg >/dev/null 2>&1; then
+  # `--text` so a binary database file is searched rather than skipped.
+  search() { rg --no-heading --line-number --color never --text -e "$PATTERN" "${targets[@]}"; }
+else
+  search() { grep -rnEa -- "$PATTERN" "${targets[@]}"; }
+fi
+
+if matches=$(search); then
+  echo "redaction-audit: FAIL — a card-shaped digit run was found in runtime output:" >&2
+  echo "$matches" >&2
+  echo >&2
+  echo "Card values must never reach a log, a database or a screenshot directory" >&2
+  echo "(AGENTS.md rule 1, US-14). Treat the matched source as compromised." >&2
+  exit 1
+fi
+
+echo "redaction-audit: clean (${#targets[@]} path(s) scanned)"

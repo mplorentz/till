@@ -8,7 +8,15 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 # US-14: card digits must never be committed or printed (ADR 0002).
 ./script/no-card-digits
-cargo test --workspace
+
+# US-14, runtime half: the engine and the mocks log failures on every path, so
+# the suite's own output is audited for card-shaped digit runs. (The live
+# stack's logs and database are audited by `script/e2e` on the test host.)
+test_log="$(mktemp)"
+trap 'rm -f "$test_log"' EXIT
+cargo test --workspace 2>&1 | tee "$test_log"
+./script/redaction-audit "$test_log"
+
 # The Hermes plugin is Python; its tests use stdlib `unittest` only (AGENTS.md
 # rule 5), so CI needs no extra dependency to run them.
 python3 -m unittest discover -s plugin -t .

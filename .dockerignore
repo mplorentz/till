@@ -1,0 +1,21 @@
+# Build context for `docker/Dockerfile` (compose sets `context: ..`).
+#
+# Only the workspace sources are needed; everything else is either runtime
+# state, secrets, or documentation.
+
+target/
+.git/
+.gitignore
+.dockerignore
+.fragua/
+.beads/
+.codex/
+.claude/
+.agents/
+docs/
+plugin/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*

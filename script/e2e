@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# till — the live end-to-end matrix (bead till-8, SPEC §9 / §13 step 7).
+#
+# Runs the `#[ignore]`d acceptance suite against a real browser, then audits
+# what the stack produced for card-shaped digits (US-14). Deliberately not part
+# of `script/checks`: CI has no browser and no camofox.
+#
+# Configuration (all optional; see docker/README.md):
+#   TILL_CAMOFOX_URL                — the browser the broker drives
+#   TILL_CAMOFOX_USER_ID            — the agent's userId (required by the client)
+#   TILL_MOCK_CHECKOUT_URL          — browser-vantage mock origin
+#   TILL_MOCK_CHECKOUT_PROVIDER_URL — browser-vantage provider origin
+#   TILL_MOCK_CHECKOUT_STATS_URL    — host-vantage `/stats` origin
+#   TILL_E2E_AUDIT_CONTAINERS       — containers whose logs are audited
+#                                     (default: till till-camofox till-mock)
+#   TILL_E2E_ARTIFACTS              — an artifacts directory to audit as well
+#
+# The suite runs with `--test-threads=1`: in the containerized configuration
+# every test shares one `/stats` counter, so a parallel run could interleave
+# submissions between tests (see the test module's docs).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+audit_dir="$(mktemp -d)"
+trap 'rm -rf "$audit_dir"' EXIT
+
+echo "==> live matrix (all four modes, crash recovery, retry dedupe, iframe)"
+cargo test -p broker --test e2e_mock_checkout -- --ignored --nocapture --test-threads=1
+
+echo "==> capturing stack output for the redaction audit"
+containers_log="$audit_dir/containers.log"
+: > "$containers_log"
+for container in ${TILL_E2E_AUDIT_CONTAINERS:-till till-camofox till-mock}; do
+  if docker inspect "$container" >/dev/null 2>&1; then
+    {
+      echo "--- $container"
+      docker logs "$container" 2>&1 || true
+    } >> "$containers_log"
+  else
+    echo "--- $container (not running, skipped)" >> "$containers_log"
+  fi
+done
+
+targets=("$containers_log")
+
+# The broker's database and WAL, copied out of the volume so the audit sees
+# exactly what the deployment persisted.
+db_path="${TILL_E2E_DB:-}"
+if [ -z "$db_path" ] && docker inspect till >/dev/null 2>&1; then
+  if docker cp till:/data/till.db "$audit_dir/till.db" 2>/dev/null; then
+    db_path="$audit_dir/till.db"
+    docker cp till:/data/till.db-wal "$audit_dir/till.db-wal" 2>/dev/null || true
+  fi
+fi
+if [ -n "$db_path" ]; then
+  targets+=("$db_path" "$db_path-wal")
+else
+  echo "redaction-audit: no broker database found; auditing logs only" >&2
+fi
+
+if [ -n "${TILL_E2E_ARTIFACTS:-}" ]; then
+  targets+=("$TILL_E2E_ARTIFACTS")
+fi
+
+echo "==> auditing logs, database and artifacts"
+./script/redaction-audit "${targets[@]}"
+
+echo "==> e2e matrix complete"
