@@ -30,11 +30,16 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace --locked | tee "$RUNNER_TEMP/tests.log"
+        # `2>&1` so stderr is audited too; `pipefail` (the default GHA bash
+        # shell) keeps a failing suite failing.
+        run: cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/tests.log"
 
       # US-14, runtime half: nothing the suite prints may carry a card value
-      # (the live stack's logs and database are audited by `script/e2e`).
+      # (the live stack's output is audited by `script/e2e`). `always()` so a
+      # failing suite's output is still audited — that is when a leak is most
+      # likely to have been printed.
       - name: Redaction audit (US-14)
+        if: always()
         run: ./script/redaction-audit "$RUNNER_TEMP/tests.log"
 
       - name: Hermes plugin tests

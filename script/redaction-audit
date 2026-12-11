@@ -8,11 +8,15 @@
 # number is a run of 13–19 digits, so any such run is a leak until proven
 # otherwise.
 #
+# On a hit it names the **files** and nothing else: the matched text may be a
+# real PAN, and echoing it here would disclose the value a second time
+# (AGENTS.md rule 1). A scanner failure is a failure, never a silent "clean".
+#
 # Usage:
 #   ./script/redaction-audit <path>...    # files or directories
 #
 # Invoked by `script/checks` (over the test suite's own output, in CI) and by
-# `script/e2e` (over the live stack's logs and database).
+# `script/e2e` (over the live stack's logs, database and harness output).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,20 +44,39 @@ if [ "${#targets[@]}" -eq 0 ]; then
   exit 2
 fi
 
+# The match list holds file names only, never matched content.
+matches_file="$(mktemp)"
+trap 'rm -f "$matches_file"' EXIT
+
+# Exit codes are part of the contract: 0 = matches, 1 = no matches, anything
+# else = the scanner could not do its job. Only 1 may be reported as clean.
+status=0
 if command -v rg >/dev/null 2>&1; then
-  # `--text` so a binary database file is searched rather than skipped.
-  search() { rg --no-heading --line-number --color never --text -e "$PATTERN" "${targets[@]}"; }
+  # `--files-with-matches` names the files only; `--text` searches binary
+  # databases; `--no-ignore --hidden` make sure a gitignored `*.db` or a hidden
+  # directory handed to this script is still scanned.
+  rg --files-with-matches --text --no-ignore --hidden \
+    -e "$PATTERN" "${targets[@]}" > "$matches_file" || status=$?
 else
-  search() { grep -rnEa -- "$PATTERN" "${targets[@]}"; }
+  grep -rlEa -- "$PATTERN" "${targets[@]}" > "$matches_file" || status=$?
 fi
 
-if matches=$(search); then
-  echo "redaction-audit: FAIL — a card-shaped digit run was found in runtime output:" >&2
-  echo "$matches" >&2
-  echo >&2
-  echo "Card values must never reach a log, a database or a screenshot directory" >&2
-  echo "(AGENTS.md rule 1, US-14). Treat the matched source as compromised." >&2
-  exit 1
-fi
-
-echo "redaction-audit: clean (${#targets[@]} path(s) scanned)"
+case "$status" in
+  0)
+    echo "redaction-audit: FAIL — a card-shaped digit run was found in:" >&2
+    sed 's/^/  /' "$matches_file" >&2
+    echo >&2
+    echo "Card values must never reach a log, a database or a screenshot directory" >&2
+    echo "(AGENTS.md rule 1, US-14). Treat every file above as compromised; the" >&2
+    echo "matched text is deliberately not printed, because it may be the card." >&2
+    exit 1
+    ;;
+  1)
+    echo "redaction-audit: clean (${#targets[@]} path(s) scanned)"
+    ;;
+  *)
+    echo "redaction-audit: FAIL — the scanner itself failed (exit $status);" >&2
+    echo "refusing to report a clean result" >&2
+    exit 2
+    ;;
+esac

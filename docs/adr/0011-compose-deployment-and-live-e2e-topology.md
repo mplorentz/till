@@ -58,9 +58,12 @@ env knobs.**
    proves the click happened once and the recovered broker does not click again.
 6. The redaction audit is layered: `script/no-card-digits` audits committed
    source (unchanged); `script/redaction-audit` audits runtime output — logs,
-   the SQLite database and its WAL, counter files. `script/checks` runs it over
-   the test suite's own output in CI; `script/e2e` runs it over the live stack's
-   container logs and database.
+   the SQLite database and its WAL, counter files, captured harness output. It
+   names only the offending files (never the matched text, which may be the
+   card) and fails closed: a scanner error is a failure, and the audit runs
+   even when the suite it is auditing has failed. `script/checks` runs it over
+   the test suite's own output in CI; `script/e2e` runs it over the harness
+   output, the live stack's container logs and the database.
 
 ## Consequences
 

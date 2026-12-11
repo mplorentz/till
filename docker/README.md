@@ -105,7 +105,9 @@ the environment:
 ## Redaction audit
 
 `script/redaction-audit <paths…>` greps logs, database files and dumps for
-card-shaped digit runs (13–19 digits). `script/checks` runs it over the test
-suite's own output in CI; `script/e2e` runs it over this stack's container logs
-and database after the live matrix. It complements `script/no-card-digits`,
-which audits committed source.
+card-shaped digit runs (13–19 digits). On a hit it names only the offending
+files — never the matched text, which may be the card — and a scanner error is
+a failure, not a clean result. `script/checks` runs it over the test suite's own
+output in CI (including when the suite fails); `script/e2e` runs it over the
+harness output, this stack's container logs and the database after the live
+matrix. It complements `script/no-card-digits`, which audits committed source.
