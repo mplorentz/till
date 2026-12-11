@@ -1,0 +1,84 @@
+# The till stack (bead till-8): broker + camofox + mock checkout, co-networked.
+#
+# One compose network is the whole point (spike note 3, option (b)). The camofox
+# container cannot reach the host on any port, so anything the browser must load
+# has to be a sibling on its network. Everything here is a sibling, so there is
+# no firewall story at all:
+#
+#   browser (camofox) ──http://mock-checkout:9390──▶ mock-checkout
+#   broker            ──http://camofox:9377───────▶ camofox
+#   host              ──published ports───────────▶ all three
+#
+# Secrets come from `.env` beside this file (gitignored; template in
+# `env.example`) and are never baked into an image.
+name: till
+
+services:
+  broker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: broker
+    image: till-broker:local
+    # `docker exec -it till till-card add` (docker/README.md, ADR 0007).
+    container_name: till
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # In-network addresses are the compose file's business, not the env
+      # file's: the service name is stable and the operator should not have to
+      # repeat it.
+      TILL_CAMOFOX_URL: http://camofox:9377
+      TILL_DB: /data/till.db
+      TILL_ARTIFACTS_DIR: /data/artifacts
+    ports:
+      # The agent-facing HTTP API (the Hermes plugin's target).
+      - "8080:8080"
+    volumes:
+      - broker-data:/data
+    depends_on:
+      - camofox
+      - mock-checkout
+
+  camofox:
+    # The image is a deployment fact and deliberately unspecified in this repo
+    # (see AGENTS.md, docs/SPEC.md D4). Set TILL_CAMOFOX_IMAGE in `.env`.
+    #
+    # Ops: carry over the camofox settings this host already runs with (its own
+    # userId configuration, tracing OFF for payment tabs, and any volumes).
+    # `docker/README.md` lists the prerequisites the broker assumes.
+    image: ${TILL_CAMOFOX_IMAGE:?set TILL_CAMOFOX_IMAGE in .env}
+    container_name: till-camofox
+    restart: unless-stopped
+    ports:
+      # Published for the host-side agent and the e2e harness (`script/e2e`).
+      - "9377:9377"
+    volumes:
+      - camofox-data:/data
+
+  mock-checkout:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: mock-checkout
+    image: till-mock-checkout:local
+    container_name: till-mock
+    restart: unless-stopped
+    environment:
+      MOCK_CHECKOUT_BIND: 0.0.0.0:9390
+      MOCK_CHECKOUT_STATS_FILE: /data/mock-checkout-stats.jsonl
+      # The provider-iframe fixture needs a second origin over the *same*
+      # counter (SPEC §9, ADR 0010) — two ports, one process, one state.
+      MOCK_CHECKOUT_PROVIDER_BIND: 0.0.0.0:9391
+    ports:
+      # 9390 is the shop origin, 9391 the payment-provider origin. Both are
+      # published so a host-side test can read `/stats` and drive the fixture.
+      - "9390:9390"
+      - "9391:9391"
+    volumes:
+      - mock-stats:/data
+
+volumes:
+  broker-data:
+  camofox-data:
+  mock-stats:

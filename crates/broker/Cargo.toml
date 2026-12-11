@@ -55,3 +55,9 @@ mock-checkout = { path = "../mock-checkout" }
 camofox-client = { path = "../camofox-client" }
 # Test-only: `tokio::net` for the mock site's ephemeral listener in that test.
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+# Test-only, for `tests/e2e_mock_checkout.rs`: when the mock site runs as a
+# sibling container on the camofox network (SPEC §9, the test host), the test
+# reads its submission counter over `GET /stats` instead of from an in-process
+# `AppState`. Already in the tree through `camofox-client`, and it never carries
+# card data (AGENTS.md rule 5).
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

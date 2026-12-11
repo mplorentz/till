@@ -47,6 +47,15 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9390";
 /// Default append-only counter file (`MOCK_CHECKOUT_STATS_FILE`).
 pub const DEFAULT_STATS_FILE: &str = "mock-checkout-stats.jsonl";
 
+/// Optional second listen address (`MOCK_CHECKOUT_PROVIDER_BIND`).
+///
+/// The provider-iframe fixture (SPEC §9, ADR 0010) needs the shop page and the
+/// payment provider to be genuinely cross-origin — two ports, one shared
+/// counter. In-process tests get that from two listeners over one `AppState`;
+/// the containerized site gets it from this knob, which makes `main` bind a
+/// second listener over the *same* state. Unset means one origin, unchanged.
+pub const PROVIDER_BIND_ENV_VAR: &str = "MOCK_CHECKOUT_PROVIDER_BIND";
+
 /// Runtime configuration, resolved from the environment in `from_env`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
