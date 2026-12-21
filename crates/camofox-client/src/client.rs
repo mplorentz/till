@@ -148,6 +148,18 @@ impl CamofoxClient {
     /// A ref target rides the same `/type` endpoint for a field inside a
     /// cross-origin provider iframe (ADR 0010) — the address is a sum type,
     /// so there is no both/neither form to get wrong (PR #11 review).
+    ///
+    /// A ref target also rides it in **keyboard mode**: payment-provider
+    /// super-inputs (Square's single-card element, Stripe Elements — the exact
+    /// inputs a ref exists for) maintain their internal state from real key
+    /// events and ignore programmatic value writes, so `fill()` "succeeds"
+    /// while the provider registers an empty card (verified live against a
+    /// keyboard-only fixture on camofox 1.19, 2026-12-21; the production
+    /// incident: two `failed_no_charge` Square attempts with `"please enter a
+    /// card number"`). Keyboard mode focuses the resolved element and types
+    /// char-by-char (`page.keyboard.type`), which those inputs accept.
+    /// Selector-addressed main-frame fields keep `fill()`: it is faster, and
+    /// ordinary form inputs have no key-event state machine to satisfy.
     pub(crate) async fn type_into(
         &self,
         tab_id: &str,
@@ -159,7 +171,10 @@ impl CamofoxClient {
             "text": text,
         });
         match target {
-            FieldTarget::Ref(r#ref) => body["ref"] = json!(r#ref),
+            FieldTarget::Ref(r#ref) => {
+                body["ref"] = json!(r#ref);
+                body["mode"] = json!("keyboard");
+            }
             FieldTarget::Selector(selector) => body["selector"] = json!(selector),
         }
         let response = self
@@ -199,6 +214,27 @@ impl CamofoxClient {
             .map_err(|_| CamofoxError::Transport)?;
         let value = self.success_json(response).await?;
         value.get("result").cloned().ok_or(CamofoxError::Response)
+    }
+
+    /// `POST /tabs/:id/press` — one keyboard combination, digit-free keys only.
+    ///
+    /// `pub(crate)` with the same reasoning as [`CamofoxClient::type_into`]: the
+    /// only call is the ref-field mask (select-all before the placeholder), and
+    /// the key string is a broker-owned constant — a card value can never ride
+    /// this route structurally, the same way it cannot ride `evaluate`.
+    pub(crate) async fn press(&self, tab_id: &str, key: &str) -> Result<(), CamofoxError> {
+        let body = json!({
+            "userId": self.config.user_id(),
+            "key": key,
+        });
+        let response = self
+            .http
+            .post(self.endpoint(&format!("/tabs/{tab_id}/press")))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| CamofoxError::Transport)?;
+        self.expect_ok(response).await
     }
 
     /// `POST /tabs/:id/click` — click one element, addressed by selector or
