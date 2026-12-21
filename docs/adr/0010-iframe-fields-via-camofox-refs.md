@@ -154,6 +154,31 @@ the test, not the product.
   payments and old agents keep working, and a selector-only payment is
   wire-identical to before.
 
+## Amendment (2026-12-21): ref fields ride `/type` in keyboard mode
+
+Production incident: two `failed_no_charge` attempts against a live Square
+store — camofox reported every `/type` and the submit click as successful,
+the human (over VNC and in the result screenshot) saw the card field empty
+with "please enter a card number". The broker had stored and resolved the
+agent's refs exactly; the failure was one layer down.
+
+Payment-provider super-inputs (Square's single-card element, Stripe Elements —
+precisely the inputs refs exist to reach) maintain their internal state from
+**real key events** and ignore programmatic value writes: Playwright's
+`fill()` sets the DOM value and reports success while the provider's state
+machine registers nothing. Verified on a keyboard-only fixture against the
+live 1.19 container both ways: `mode=fill` → provider state empty;
+`mode=keyboard` (focus + `page.keyboard.type`, char-by-char) → provider state
+carries the digits.
+
+**Decision:** ref-addressed fields always use `/type` `mode=keyboard`
+(selector-addressed main-frame fields keep `fill` — faster, and ordinary
+inputs have no key-event state machine). Consequence for the mask: keyboard
+mode appends rather than replaces, so the ref-field mask presses a
+broker-owned select-all (`ControlOrMeta+a` via `/tabs/:id/press`, digit-free
+constant) before typing the placeholder, keeping "masked before every
+screenshot that leaves the broker" true even when the digits registered.
+
 ## References
 
 - Bead till-55w; live cross-origin fixture verification, 2026-11-29.

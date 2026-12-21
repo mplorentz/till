@@ -130,6 +130,7 @@ async fn start(fake: Arc<Fake>) -> TestResult<String> {
         .route("/tabs/{tab}/evaluate", post(evaluate))
         .route("/tabs/{tab}/click", post(click))
         .route("/tabs/{tab}/navigate", post(navigate))
+        .route("/tabs/{tab}/press", post(press))
         .route("/tabs/{tab}/screenshot", get(screenshot))
         .with_state(fake);
 
@@ -163,6 +164,15 @@ async fn type_into(
     if fail {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn press(
+    State(fake): State<Arc<Fake>>,
+    Path(tab): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    fake.record("POST", format!("/tabs/{tab}/press"), body);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -306,6 +316,79 @@ async fn fill_posts_type_per_field_and_never_calls_evaluate() -> TestResult<()> 
         fake.count_route("POST /tabs/:id/evaluate"),
         0,
         "the fill must never use evaluate (ADR 0005)"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ref_fields_type_in_keyboard_mode_selectors_stay_fill() -> TestResult<()> {
+    // Payment-provider super-inputs (Square, Stripe Elements) register state
+    // from real key events only: fill() "succeeds" while the provider sees an
+    // empty card (production incident 2026-12-21, two failed_no_charge Square
+    // attempts). Ref fields therefore ride /type in keyboard mode.
+    let fake = Arc::new(Fake::default());
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let fields = mixed_fields();
+
+    engine
+        .fill_fields(FillRequest {
+            payment_id: PaymentId::new(),
+            tab_id: TAB,
+            fields: &fields,
+            card: &card,
+        })
+        .await?;
+
+    for seen in fake.requests() {
+        if seen.route() != "POST /tabs/:id/type" {
+            continue;
+        }
+        let mode = seen.body.get("mode").and_then(Value::as_str);
+        let has_ref = seen.body.get("ref").is_some();
+        assert_eq!(
+            mode,
+            if has_ref { Some("keyboard") } else { None },
+            "ref fields type in keyboard mode, selector fields keep fill: {:?}",
+            seen.body
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ref_mask_selects_all_before_the_placeholder() -> TestResult<()> {
+    // Keyboard mode appends rather than replaces, so the mask must select-all
+    // first — or the placeholder would extend the digits, putting them in the
+    // captured pixels (US-10, AGENTS.md rule 4).
+    let fake = Arc::new(Fake::default());
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let fields = ref_fields();
+
+    engine
+        .capture_masked_result(PaymentId::new(), TAB, &fields)
+        .await?;
+
+    let routes = fake.routes();
+    for seen in fake.requests() {
+        if seen.route() == "POST /tabs/:id/press" {
+            assert_eq!(
+                seen.body.get("key").and_then(Value::as_str),
+                Some("ControlOrMeta+a"),
+                "the select-all key is a broker-owned constant: {:?}",
+                seen.body
+            );
+        }
+    }
+    // Every ref mask is a press immediately followed by a keyboard-mode type.
+    let presses = routes
+        .iter()
+        .filter(|route| *route == "POST /tabs/:id/press")
+        .count();
+    assert_eq!(
+        presses,
+        ref_fields().len(),
+        "one select-all per ref field: {routes:?}"
     );
     Ok(())
 }

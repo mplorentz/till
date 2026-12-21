@@ -115,6 +115,11 @@ fn value_for<'a>(kind: FieldKind, card: &'a CardFields<'a>) -> &'a str {
 /// `/type` bus payload is length-only — so the mask is bus-clean too.
 pub(crate) const MASK_PLACEHOLDER: &str = "••••••••••••••••";
 
+/// Broker-owned key combination pressed before [`MASK_PLACEHOLDER`] so the
+/// keyboard-mode mask replaces the field content instead of appending to it
+/// (select-all). A fixed constant, never card data.
+pub(crate) const MASK_SELECT_ALL: &str = "ControlOrMeta+a";
+
 /// Selectors of every field that is addressed by one.
 ///
 /// Ref-addressed fields are deliberately excluded: `evaluate` cannot leave the
@@ -225,16 +230,23 @@ impl CamofoxPort for CamofoxFillEngine {
                 .map_err(port)?;
 
             // Ref-addressed fields are inside a provider iframe that
-            // `evaluate` cannot cross, so they are masked with the fill
-            // primitive instead: `/type` replaces the content with a fixed,
-            // digit-free placeholder (ADR 0010). A failure here is tolerated:
+            // `evaluate` cannot cross, so they are masked with the type
+            // primitive instead (ADR 0010). A failure here is tolerated:
             // after a submit the provider has usually replaced its form, which
             // means there is nothing left to mask — the `evaluate` clear above
             // remains mandatory.
+            //
+            // Keyboard mode (which ref fields now use) APPENDS rather than
+            // replaces, and a provider super-input that registered the digits
+            // still shows them — so select-all first: the placeholder then
+            // replaces the selection instead of extending the digits. Both
+            // steps are best-effort for the same reason as before.
             for r#ref in refs(fields) {
+                let target = FieldTarget::Ref(r#ref);
+                let _ = self.client.press(tab_id, MASK_SELECT_ALL).await;
                 let _ = self
                     .client
-                    .type_into(tab_id, &FieldTarget::Ref(r#ref), MASK_PLACEHOLDER)
+                    .type_into(tab_id, &target, MASK_PLACEHOLDER)
                     .await;
             }
 
