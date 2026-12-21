@@ -36,21 +36,26 @@ TAB_ID = "tab-7"
 
 
 class FakeContext:
-    """The ``PluginContext`` surface the plugin uses, recorded for assertions."""
+    """The ``PluginContext`` surface the plugin uses, recorded for assertions.
+
+    Mirrors the running host's signature (hermes_cli/plugins_context.py:270,
+    verified against hermes-jamie 2026-12-21): register_tool(name, toolset,
+    schema, handler, ...) and register_skill(name, path, description, ...).
+    """
 
     def __init__(self) -> None:
         self.tools: dict[str, dict] = {}
-        self.instructions: list[str] = []
+        self.skills: list[dict] = []
 
-    def register_tool(self, name, description, parameters, handler) -> None:
+    def register_tool(self, name, toolset, schema, handler, **_ignored) -> None:
         self.tools[name] = {
-            "description": description,
-            "parameters": parameters,
+            "toolset": toolset,
+            "schema": schema,
             "handler": handler,
         }
 
-    def register_instructions(self, text) -> None:
-        self.instructions.append(text)
+    def register_skill(self, name, path, description="", **_ignored) -> None:
+        self.skills.append({"name": name, "path": path, "description": description})
 
 
 class RegisterTest(unittest.TestCase):
@@ -87,6 +92,23 @@ class RegisterTest(unittest.TestCase):
             set(self.ctx.tools),
             {"request_payment", "wait_for_payment", "get_payment"},
         )
+
+    def test_tools_register_in_the_payments_toolset(self) -> None:
+        for spec in self.ctx.tools.values():
+            self.assertEqual(spec["toolset"], "payments")
+            # The host contract: the whole spec dict (name/description/
+            # parameters) rides in schema=, not as separate kwargs.
+            self.assertIn("parameters", spec["schema"])
+            self.assertIn("description", spec["schema"])
+
+    def test_skill_registers_by_path_and_the_file_exists(self) -> None:
+        # The retry rules are load-bearing: the skill must be registered, and
+        # its path must point at the shipped file.
+        self.assertEqual(len(self.ctx.skills), 1)
+        skill = self.ctx.skills[0]
+        self.assertEqual(skill["name"], "payments")
+        self.assertTrue(skill["path"].exists(), f"missing {skill['path']}")
+        self.assertIn("NEVER auto-retry", skill["path"].read_text(encoding="utf-8"))
 
     def test_request_payment_returns_payment_id(self) -> None:
         payment_id = self.request_payment()

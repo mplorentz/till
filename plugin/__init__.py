@@ -44,7 +44,9 @@ from .tools import (
 
 __all__ = [
     "register",
-    "SKILL_TEXT",
+    "SKILL_NAME",
+    "SKILL_PATH",
+    "TOOLSET",
     "TOOL_SPECS",
     "BrokerClient",
     "BrokerAuthError",
@@ -62,6 +64,12 @@ __all__ = [
 #: This plugin's directory, and the canonical skill text inside it.
 PLUGIN_DIR = Path(__file__).resolve().parent
 SKILL_PATH = PLUGIN_DIR / "skill.md"
+
+#: The toolset the three tools register under (the host groups tools by this).
+TOOLSET = "payments"
+
+#: The skill's bare name; the host namespaces it as "till-payments:payments".
+SKILL_NAME = "payments"
 
 #: The skill text the agent must follow, loaded once from ``skill.md``. It
 #: carries the US-3/US-4/US-5 retry rules verbatim; keeping them in one file
@@ -82,21 +90,19 @@ def register(ctx: Any) -> None:
     for spec in TOOL_SPECS:
         ctx.register_tool(
             name=spec["name"],
-            description=spec["description"],
-            parameters=spec["parameters"],
+            toolset=TOOLSET,
+            schema=spec,
             handler=getattr(tools, spec["name"]),
         )
 
-    _attach_skill_text(ctx)
-
-
-def _attach_skill_text(ctx: Any) -> None:
-    """Hand the skill text to the host, when it accepts plugin instructions.
-
-    Best-effort by design: ``plugin.yaml`` already points at ``skill.md``, and a
-    host that reads the manifest instead of the context loses nothing. A host
-    that supports instructions gets them without a second copy of the text.
-    """
-    attach = getattr(ctx, "register_instructions", None)
-    if callable(attach):
-        attach(SKILL_TEXT)
+    # The skill carries the retry rules (US-3/US-4/US-5) the tools depend on,
+    # so it is required, not best-effort: a host without plugin skills fails
+    # the load rather than running tools whose rules never reach the agent.
+    ctx.register_skill(
+        name=SKILL_NAME,
+        path=SKILL_PATH,
+        description=(
+            "When to use the till payment tools, the bounded wait loop, and "
+            "the retry rules that are not optional."
+        ),
+    )
