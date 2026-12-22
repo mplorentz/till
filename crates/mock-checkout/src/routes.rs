@@ -172,10 +172,20 @@ async fn show_checkout(State(state): State<AppState>, Query(params): Query<Param
     // cross-origin provider iframe (ADR 0010). Without a usable provider
     // origin the page falls back to the inline form, so a bare `/checkout`
     // keeps behaving exactly as before.
+    // `progressive=1` asks the provider frame for its progressive-reveal
+    // variant: the postcode input appears only after the card number is typed
+    // (ADR 0010, second amendment).
+    let progressive = params.get("progressive").map(String::as_str) == Some("1");
     let iframe_src = (params.get("layout").map(String::as_str) == Some("iframe"))
         .then(|| params.get("provider").filter(|origin| is_http_url(origin)))
         .flatten()
-        .map(|origin| format!("{}/provider?mode={mode}", origin.trim_end_matches('/')));
+        .map(|origin| {
+            let mut src = format!("{}/provider?mode={mode}", origin.trim_end_matches('/'));
+            if progressive {
+                src.push_str("&layout=progressive");
+            }
+            src
+        });
 
     Html(pages::checkout_form(
         mode,
@@ -190,14 +200,19 @@ async fn show_checkout(State(state): State<AppState>, Query(params): Query<Param
 ///
 /// It only ever posts back to its own origin (`/provider/submit`), which is
 /// what makes the fixture genuinely cross-origin from the shop page.
+/// `?layout=progressive` renders the reveal fixture instead: a `Postcode`
+/// input that only exists once the card number is complete (ADR 0010, second
+/// amendment).
 async fn show_provider(State(_state): State<AppState>, Query(params): Query<Params>) -> Response {
     let mode = params
         .get("mode")
         .and_then(|value| Mode::from_query(value))
         .unwrap_or(Mode::Success);
+    let progressive = params.get("layout").map(String::as_str) == Some("progressive");
     Html(pages::provider_form(
         mode,
         &format!("/provider/submit?mode={mode}"),
+        progressive,
     ))
     .into_response()
 }

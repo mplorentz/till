@@ -143,8 +143,16 @@ pub fn checkout_form(
 /// its own `Authorize` button. A main-frame CSS selector cannot reach any of
 /// it; a Camofox ref can. The action is relative, so it always posts back to
 /// the origin that served the frame.
-pub fn provider_form(mode: Mode, action: &str) -> String {
+///
+/// With `progressive` set it also mounts the progressive-reveal half of the
+/// fixture (ADR 0010, second amendment): see [`progressive_fields`].
+pub fn provider_form(mode: Mode, action: &str, progressive: bool) -> String {
     let fields = field_rows(&PROVIDER_FIELD_KINDS);
+    let reveal = if progressive {
+        progressive_fields()
+    } else {
+        String::new()
+    };
 
     format!(
         r#"<!doctype html>
@@ -159,12 +167,56 @@ pub fn provider_form(mode: Mode, action: &str) -> String {
 {fields}
       <p class="submit">
         <button id="authorize" type="submit">Authorize</button>
-      </p>
+      </p>{reveal}
     </form>
   </body>
 </html>
 "#
     )
+}
+
+/// The progressive-reveal half of the provider fixture (ADR 0010, second
+/// amendment).
+///
+/// Three things a real progressive provider does, and a test needs:
+///
+/// * the billing-postcode input **does not exist** until the card number is
+///   complete — its accessible name is exactly `Postcode`, which is what the
+///   broker's recovery pass matches (not `ZIP`, not a placeholder);
+/// * the input is `required`, so the browser itself refuses to submit the form
+///   while it is empty. That is what makes `/stats` delta of one a proof that
+///   the recovery fill landed — without the fixture ever extracting a value
+///   (`crates/mock-checkout/src/routes.rs` never reads the body);
+/// * the typed card is mirrored into a **static text node**, the way Square's
+///   single-card element renders the formatted PAN into the a11y tree. It is
+///   the reason the agent is forbidden from snapshotting a payment tab after
+///   `request_payment`, and the node the ref-mask pass has to neutralise.
+///
+/// The postcode input and the mirror come **after** the `Authorize` button in
+/// document order: mounting the field mid-tree would renumber the refs the
+/// agent captured before the fill (`refs are snapshot-relative`, ADR 0010).
+fn progressive_fields() -> String {
+    r#"
+      <p id="postcode-field" hidden>
+        <label for="billing_postcode">Postcode</label>
+        <input id="billing_postcode" name="billing_postcode" type="text" autocomplete="postal-code" required>
+      </p>
+      <p id="card-mirror"></p>
+      <script>
+        (function () {
+          var card = document.getElementById('card_number');
+          var field = document.getElementById('postcode-field');
+          var mirror = document.getElementById('card-mirror');
+          function sync() {
+            var digits = card.value.replace(/[^0-9]/g, '');
+            mirror.textContent = digits;
+            if (digits.length >= 13) { field.hidden = false; }
+          }
+          card.addEventListener('input', sync);
+          sync();
+        })();
+      </script>"#
+    .to_string()
 }
 
 /// `success` result: an order reference.

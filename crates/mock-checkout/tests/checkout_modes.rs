@@ -392,3 +392,99 @@ async fn provider_submission_is_counted_once_on_the_shared_counter() -> TestResu
     cleanup(&path);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The progressive-reveal provider fixture (ADR 0010, second amendment)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn progressive_provider_page_gates_postcode_on_the_card_field() -> TestResult<()> {
+    let path = temp_stats_path("provider-progressive");
+    let app = app_for(&path)?;
+
+    let (status, body) = get(&app, "/provider?mode=success&layout=progressive").await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // The accessible name the broker's recovery matcher looks for: exactly
+    // "Postcode" — not "ZIP", not "Billing ZIP code", not a placeholder.
+    assert!(
+        body.contains(r#"<label for="billing_postcode">Postcode</label>"#),
+        "the revealed field is named Postcode, got: {body}"
+    );
+    // It does not exist until the card number is complete: `hidden` keeps it
+    // out of the accessibility tree, and being unrendered also bars it from
+    // constraint validation — so a *revealed* empty postcode is the only state
+    // in which the browser refuses to submit the form.
+    assert!(
+        body.contains(r#"<p id="postcode-field" hidden>"#),
+        "the postcode field starts hidden, got: {body}"
+    );
+    assert!(
+        body.contains(r#"id="billing_postcode""#) && body.contains("required"),
+        "the revealed postcode is required, got: {body}"
+    );
+    // Square renders the formatted PAN as static text in the a11y tree; the
+    // fixture mirrors the card into a static text node for the same reason.
+    assert!(
+        body.contains(r#"<p id="card-mirror"></p>"#),
+        "the fixture mirrors the typed card as static text, got: {body}"
+    );
+    assert!(
+        body.contains("mirror.textContent = digits;") && body.contains("digits.length >= 13"),
+        "the reveal is keyed on a plausible PAN, got: {body}"
+    );
+
+    // Mounting the field must not renumber the refs the agent captured before
+    // the fill, so the reveal comes after the submit button in the document.
+    let authorize = body
+        .find(r#"id="authorize""#)
+        .ok_or("no authorize button")?;
+    let postcode = body
+        .find(r#"id="postcode-field""#)
+        .ok_or("no postcode field")?;
+    assert!(
+        authorize < postcode,
+        "the revealed field follows the submit button, got: {body}"
+    );
+
+    // Without the layout parameter the page is unchanged: no reveal fixture.
+    let (status, plain) = get(&app, "/provider?mode=success").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !plain.contains("postcode-field") && !plain.contains("card-mirror"),
+        "the default provider page keeps its original shape, got: {plain}"
+    );
+
+    cleanup(&path);
+    Ok(())
+}
+
+#[tokio::test]
+async fn progressive_checkout_asks_the_frame_for_the_reveal_layout() -> TestResult<()> {
+    let path = temp_stats_path("iframe-progressive");
+    let app = app_for(&path)?;
+
+    let (status, body) = get(
+        &app,
+        "/checkout?mode=success&layout=iframe&progressive=1&provider=http://127.0.0.1:9391",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains(r#"src="http://127.0.0.1:9391/provider?mode=success&layout=progressive""#),
+        "the frame is asked for the progressive variant, got: {body}"
+    );
+
+    let (_, plain) = get(
+        &app,
+        "/checkout?mode=success&layout=iframe&provider=http://127.0.0.1:9391",
+    )
+    .await?;
+    assert!(
+        plain.contains(r#"src="http://127.0.0.1:9391/provider?mode=success""#),
+        "without the flag the frame URL is unchanged, got: {plain}"
+    );
+
+    cleanup(&path);
+    Ok(())
+}

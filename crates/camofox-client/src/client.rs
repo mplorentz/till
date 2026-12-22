@@ -216,6 +216,36 @@ impl CamofoxClient {
         value.get("result").cloned().ok_or(CamofoxError::Response)
     }
 
+    /// `GET /tabs/:id/snapshot` — the tab's accessibility snapshot, as text.
+    ///
+    /// This is the one call that reads the aria tree the agent reads, and the
+    /// response is **not** digit-free even though the request is: camofox
+    /// renders input values verbatim, and a progressive provider also renders
+    /// the formatted PAN as static text (the live Square build emits
+    /// `- text: <the real PAN>` after a fill; ADR 0010 second amendment).
+    ///
+    /// Hence `pub(crate)` with the same reasoning as
+    /// [`CamofoxClient::type_into`]: the fill engine's postcode-recovery pass
+    /// is the only caller. It parses a ref out of the text and drops the
+    /// buffer — no a11y text is stored, logged, returned or persisted
+    /// anywhere (AGENTS.md rule 1, US-14). The response body never reaches an
+    /// error message either: [`CamofoxError`] stays payload-free.
+    pub(crate) async fn aria_snapshot(&self, tab_id: &str) -> Result<String, CamofoxError> {
+        let response = self
+            .http
+            .get(self.endpoint(&format!("/tabs/{tab_id}/snapshot")))
+            .query(&[("userId", self.config.user_id())])
+            .send()
+            .await
+            .map_err(|_| CamofoxError::Transport)?;
+        let value = self.success_json(response).await?;
+        value
+            .get("snapshot")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or(CamofoxError::Response)
+    }
+
     /// `POST /tabs/:id/press` — one keyboard combination, digit-free keys only.
     ///
     /// `pub(crate)` with the same reasoning as [`CamofoxClient::type_into`]: the

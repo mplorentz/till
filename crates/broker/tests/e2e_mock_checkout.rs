@@ -436,6 +436,17 @@ impl MockSite {
         )
     }
 
+    /// The iframe checkout with the provider's **progressive-reveal** layout:
+    /// the billing-postcode input does not exist until the card number is
+    /// typed, which is the state the broker's recovery pass exists for
+    /// (ADR 0010, second amendment; bead till-gbk).
+    fn progressive_iframe_url(&self, mode: Mode) -> String {
+        format!(
+            "{}/checkout?mode={mode}&layout=iframe&progressive=1&provider={}",
+            self.origin, self.provider_origin
+        )
+    }
+
     /// Total accepted submissions.
     async fn total(&self) -> TestResult<u64> {
         Ok(self.stats().await?.total)
@@ -1074,6 +1085,78 @@ async fn iframe_fill_reaches_provider_and_submits_once() -> TestResult<()> {
     );
 
     // US-10: the masked capture existed before the human was asked to judge it.
+    assert_eq!(
+        discord.review_saw_artifact(),
+        vec![true],
+        "the result review is only requested once the masked artifact is stored"
+    );
+    let png = std::fs::read(home.artifacts.path(payment_id, ArtifactKind::Result))?;
+    assert!(
+        png.starts_with(&[0x89, b'P', b'N', b'G']),
+        "the artifact is a PNG"
+    );
+
+    engine.report_outcome(payment_id, Outcome::FailedNoCharge)?;
+
+    cleanup(site, &client, &tab_id, &home.db_path, &home.artifacts_dir).await;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The progressive-reveal acceptance run (ADR 0010, second amendment; till-gbk)
+// ---------------------------------------------------------------------------
+
+/// The broker fills a field that **cannot be addressed at request time**: the
+/// provider mounts its `Postcode` input only after the card number is typed, so
+/// the recovery pass has to look for it after the declared pass.
+///
+/// The assertion is behavioural and value-free. The revealed postcode input is
+/// `required`, so the browser itself refuses to submit the form while it is
+/// empty — and the mock site never reads a form value (`submit_provider`). A
+/// `/stats` delta of exactly one therefore proves the recovery fill landed and
+/// still produced a single submission.
+#[tokio::test]
+#[ignore = "needs a live camofox and a browser; run on the test host via script/e2e"]
+async fn progressive_reveal_recovery_fill_submits_once() -> TestResult<()> {
+    let client = live_client()?;
+    let site = MockSite::two_origins(Mode::Success).await?;
+
+    let tab_id = client
+        .create_tab(Some(&site.progressive_iframe_url(Mode::Success)))
+        .await?;
+    // Let the outer page and the cross-origin frame both load.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let home = broker_home("progressive")?;
+    let discord = HarnessDiscord::with_artifacts(Arc::clone(&home.artifacts));
+    let camofox = Arc::new(CamofoxFillEngine::new(client.clone()).with_settle(settle()));
+    let engine = build_engine(
+        home.store,
+        Arc::clone(&camofox) as Arc<dyn CamofoxPort>,
+        Arc::clone(&discord) as Arc<dyn DiscordPort>,
+        home.cipher,
+        Arc::clone(&home.artifacts),
+    );
+
+    // The agent declares card, expiry and security code from its pre-request
+    // snapshot, and **no postcode** — it does not exist yet.
+    let baseline = site.total().await?;
+    let payment_id = engine
+        .create_payment(AGENT, iframe_request("progressive-key", &tab_id))
+        .await?
+        .payment_id;
+    engine.approve(payment_id, None)?;
+    await_state(&engine, payment_id, PaymentState::AwaitingResultReview).await?;
+
+    assert_eq!(
+        site.total().await?,
+        baseline + 1,
+        "the provider accepted exactly one submission — impossible unless the \
+         broker recovered the revealed, required postcode field (ADR 0010)"
+    );
+
+    // US-10 still holds for the field the broker discovered for itself: the
+    // recovered ref is compounded into the mask pass before the capture.
     assert_eq!(
         discord.review_saw_artifact(),
         vec![true],
