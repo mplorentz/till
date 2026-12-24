@@ -27,7 +27,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use broker::{CamofoxPort, CardRecord, FieldKind, FieldSpec, FieldTarget, FillRequest, PaymentId};
 use camofox_client::client::CamofoxError;
-use camofox_client::{CamofoxClient, CamofoxConfig, CamofoxFillEngine, SettleConfig};
+use camofox_client::{
+    CamofoxClient, CamofoxConfig, CamofoxFillEngine, RecoveryConfig, SettleConfig,
+};
 use serde_json::{Value, json};
 
 type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -64,6 +66,13 @@ struct Fake {
     fail_type_index: Mutex<Option<usize>>,
     /// Whether the screenshot should fail (500).
     fail_screenshot: Mutex<bool>,
+    /// Whether the snapshot should fail (500).
+    fail_snapshot: Mutex<bool>,
+    /// A11y snapshots served by `GET /tabs/:id/snapshot`, in order; the last
+    /// one repeats. Deliberately **not** recorded in [`Seen`]: the browser side
+    /// of this fixture must mirror the broker-side rule that a11y text is never
+    /// stored (AGENTS.md rule 1, US-14).
+    snapshots: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -106,6 +115,33 @@ impl Fake {
         }
     }
 
+    fn set_fail_snapshot(&self, fail: bool) {
+        if let Ok(mut slot) = self.fail_snapshot.lock() {
+            *slot = fail;
+        }
+    }
+
+    fn set_snapshots(&self, snapshots: Vec<String>) {
+        if let Ok(mut slot) = self.snapshots.lock() {
+            *slot = snapshots;
+        }
+    }
+
+    fn next_snapshot(&self) -> String {
+        let mut snapshots = match self.snapshots.lock() {
+            Ok(snapshots) => snapshots,
+            Err(_) => return String::new(),
+        };
+        if snapshots.is_empty() {
+            return String::new();
+        }
+        if snapshots.len() == 1 {
+            snapshots[0].clone()
+        } else {
+            snapshots.remove(0)
+        }
+    }
+
     fn next_settle(&self) -> bool {
         let mut answers = match self.settle_answers.lock() {
             Ok(answers) => answers,
@@ -131,6 +167,7 @@ async fn start(fake: Arc<Fake>) -> TestResult<String> {
         .route("/tabs/{tab}/click", post(click))
         .route("/tabs/{tab}/navigate", post(navigate))
         .route("/tabs/{tab}/press", post(press))
+        .route("/tabs/{tab}/snapshot", get(snapshot))
         .route("/tabs/{tab}/screenshot", get(screenshot))
         .with_state(fake);
 
@@ -219,6 +256,28 @@ async fn navigate(
     Json(json!({ "ok": true })).into_response()
 }
 
+/// `GET /tabs/:id/snapshot` — the a11y tree the recovery pass parses.
+///
+/// Only the route is recorded: the response text is a stand-in for the tab's
+/// aria tree, which in production renders card digits, and the fixture keeps the
+/// same discipline the broker does (never store a11y text).
+async fn snapshot(
+    State(fake): State<Arc<Fake>>,
+    Path(tab): Path<String>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    fake.record(
+        "GET",
+        format!("/tabs/{tab}/snapshot"),
+        json!({ "query": query }),
+    );
+    let fail = fake.fail_snapshot.lock().map(|flag| *flag).unwrap_or(false);
+    if fail {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    Json(json!({ "ok": true, "snapshot": fake.next_snapshot() })).into_response()
+}
+
 async fn screenshot(
     State(fake): State<Arc<Fake>>,
     Path(tab): Path<String>,
@@ -278,10 +337,14 @@ fn engine_with_config(
 ) -> TestResult<(CamofoxFillEngine, CamofoxClient)> {
     let config = tweak(CamofoxConfig::new(base_url, "jamie")?);
     let client = CamofoxClient::new(config)?;
-    let engine = CamofoxFillEngine::new(client.clone()).with_settle(SettleConfig::new(
-        Duration::from_secs(2),
-        Duration::from_millis(5),
-    ));
+    let engine = CamofoxFillEngine::new(client.clone())
+        .with_settle(SettleConfig::new(
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+        ))
+        // Keep the suite fast: the deployed default waits 500 ms between
+        // snapshots; the tests only care that a re-snapshot happens.
+        .with_recovery(RecoveryConfig::new(2, Duration::from_millis(5)));
     Ok((engine, client))
 }
 
@@ -969,6 +1032,377 @@ async fn ref_mask_failure_does_not_block_the_capture() -> TestResult<()> {
         fake.count_route("GET /tabs/:id/screenshot"),
         1,
         "the capture still happens"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Progressive-reveal postcode recovery (ADR 0010, second amendment)
+// ---------------------------------------------------------------------------
+
+/// A snapshot shaped like the live Square build's: the card field is typed, the
+/// provider renders the formatted PAN as **static text**, and the postcode
+/// textboxes are mounted inside the single-card iframe. The refs are whatever
+/// the provider's a11y tree currently assigns — the matcher must use these, not
+/// the agent's request-time numbering.
+fn progressive_snapshot(postcode_refs: &[&str]) -> String {
+    let mut snapshot = format!(
+        "- iframe \"single-card-21350715-3824-a3d3-cf94\":\n  \
+         - textbox \"Card number\" [e1]\n  \
+         - text: {}\n  \
+         - textbox \"Expiry\" [e2]",
+        "4".repeat(16)
+    );
+    for r#ref in postcode_refs {
+        snapshot.push_str(&format!("\n  - textbox \"Postcode\" [{ref}]"));
+    }
+    snapshot
+}
+
+/// A snapshot with no postcode field anywhere — the match-miss case.
+fn postcode_free_snapshot() -> String {
+    format!(
+        "- iframe \"single-card-21350715-3824-a3d3-cf94\":\n  \
+         - textbox \"Card number\" [e1]\n  \
+         - text: {}\n  \
+         - textbox \"Expiry\" [e2]\n  \
+         - button \"Authorize\" [e4]",
+        "4".repeat(16)
+    )
+}
+
+/// The bodies of every `/type` that carried `text`, with their targets.
+fn typed(fake: &Fake, text: &str) -> Vec<Value> {
+    fake.requests()
+        .into_iter()
+        .filter(|seen| seen.route() == "POST /tabs/:id/type")
+        .filter(|seen| seen.body.get("text").and_then(Value::as_str) == Some(text))
+        .map(|seen| seen.body)
+        .collect()
+}
+
+#[tokio::test]
+async fn recovery_types_vaulted_postcode_into_every_undeclared_iframe_field() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    fake.set_snapshots(vec![progressive_snapshot(&["e9", "e10"])]);
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let fields = ref_fields();
+    let postcode = card.fields().billing_postcode.to_string();
+
+    engine
+        .fill_fields(FillRequest {
+            payment_id: PaymentId::new(),
+            tab_id: TAB,
+            fields: &fields,
+            card: &card,
+        })
+        .await?;
+
+    assert_eq!(
+        fake.count_route("GET /tabs/:id/snapshot"),
+        1,
+        "one snapshot finds both matches: {:?}",
+        fake.routes()
+    );
+
+    // Every iframe-scoped "Postcode" textbox gets the vaulted billing postcode,
+    // in keyboard mode, addressed by the *snapshot's* refs.
+    let recovered = typed(&fake, &postcode);
+    assert_eq!(
+        recovered
+            .iter()
+            .map(|body| (body["ref"].clone(), body["mode"].clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (json!("e9"), json!("keyboard")),
+            (json!("e10"), json!("keyboard")),
+        ],
+        "every match is filled, in snapshot order"
+    );
+    assert_eq!(
+        fake.count_route("POST /tabs/:id/type"),
+        3 + 2,
+        "three declared fields plus two recovered: {:?}",
+        fake.routes()
+    );
+    assert_eq!(
+        fake.count_route("POST /tabs/:id/evaluate"),
+        0,
+        "the recovery never uses evaluate (ADR 0005)"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_is_skipped_when_the_agent_declared_a_postcode() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    fake.set_snapshots(vec![progressive_snapshot(&["e9"])]);
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let mut fields = ref_fields();
+    fields.push(FieldSpec::Ref {
+        r#ref: "e5".to_string(),
+        field_kind: FieldKind::BillingPostcode,
+    });
+
+    engine
+        .fill_fields(FillRequest {
+            payment_id: PaymentId::new(),
+            tab_id: TAB,
+            fields: &fields,
+            card: &card,
+        })
+        .await?;
+
+    assert_eq!(
+        fake.count_route("GET /tabs/:id/snapshot"),
+        0,
+        "a declared postcode means there is nothing to recover: {:?}",
+        fake.routes()
+    );
+    assert_eq!(
+        fake.count_route("POST /tabs/:id/type"),
+        4,
+        "exactly the declared fields are typed: {:?}",
+        fake.routes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_match_miss_proceeds_to_the_submit_click() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    fake.set_snapshots(vec![postcode_free_snapshot()]);
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let fields = ref_fields();
+    let postcode = card.fields().billing_postcode.to_string();
+
+    let outcome = engine
+        .fill_fields(FillRequest {
+            payment_id: PaymentId::new(),
+            tab_id: TAB,
+            fields: &fields,
+            card: &card,
+        })
+        .await;
+
+    assert!(outcome.is_ok(), "a match-miss never fails the fill");
+    assert_eq!(
+        fake.count_route("GET /tabs/:id/snapshot"),
+        2,
+        "one snapshot plus one re-snapshot, then give up: {:?}",
+        fake.routes()
+    );
+    assert!(
+        typed(&fake, &postcode).is_empty(),
+        "no postcode is typed on a miss: {:?}",
+        fake.routes()
+    );
+
+    // The design's rule: on a miss, proceed — the click's own validation is
+    // the judge (in-frame alert lines surface in the result screenshot).
+    engine
+        .click_submit(PaymentId::new(), TAB, &FieldTarget::Ref("e4".to_string()))
+        .await?;
+    assert_eq!(
+        fake.count_route("POST /tabs/:id/click"),
+        1,
+        "the fill proceeds to the submit click: {:?}",
+        fake.routes()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_resnapshots_once_after_a_short_settle() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    // The provider has not mounted the field on the first look (the PAN was
+    // only just typed), so the engine re-snapshots and uses the fresh ref.
+    fake.set_snapshots(vec![
+        postcode_free_snapshot(),
+        progressive_snapshot(&["e31"]),
+    ]);
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let fields = ref_fields();
+    let postcode = card.fields().billing_postcode.to_string();
+
+    engine
+        .fill_fields(FillRequest {
+            payment_id: PaymentId::new(),
+            tab_id: TAB,
+            fields: &fields,
+            card: &card,
+        })
+        .await?;
+
+    assert_eq!(
+        fake.count_route("GET /tabs/:id/snapshot"),
+        2,
+        "one re-snapshot after the short settle: {:?}",
+        fake.routes()
+    );
+    assert_eq!(
+        typed(&fake, &postcode)
+            .iter()
+            .map(|body| body["ref"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("e31")],
+        "the recovery uses the ref from the second snapshot, never a stale one"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_failed_recovery_type_does_not_block_the_other_matches() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    fake.set_snapshots(vec![progressive_snapshot(&["e9", "e10"])]);
+    // Indices 0-2 are the declared fields; 3 is the first recovered ref.
+    fake.set_fail_type_index(Some(3));
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let postcode = card.fields().billing_postcode.to_string();
+    let payment_id = PaymentId::new();
+
+    let outcome = engine
+        .fill_fields(FillRequest {
+            payment_id,
+            tab_id: TAB,
+            fields: &ref_fields(),
+            card: &card,
+        })
+        .await;
+
+    assert!(outcome.is_ok(), "a failed recovery /type is not fatal");
+    assert_eq!(
+        typed(&fake, &postcode)
+            .iter()
+            .map(|body| body["ref"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("e9"), json!("e10")],
+        "the remaining matches are still attempted"
+    );
+
+    // Only the ref that landed is remembered for masking.
+    engine
+        .capture_masked_result(payment_id, TAB, &ref_fields())
+        .await?;
+    let masked: Vec<Value> = fake
+        .requests()
+        .into_iter()
+        .filter(|seen| seen.route() == "POST /tabs/:id/type")
+        .filter(|seen| seen.body.get("text").and_then(Value::as_str) == Some("••••••••••••••••"))
+        .map(|seen| seen.body["ref"].clone())
+        .collect();
+    assert_eq!(
+        masked,
+        vec![json!("e1"), json!("e2"), json!("e3"), json!("e10")],
+        "declared refs plus the one recovered ref that landed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovered_postcode_refs_are_masked_before_the_result_screenshot() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    fake.set_snapshots(vec![progressive_snapshot(&["e9", "e10"])]);
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+    let payment_id = PaymentId::new();
+
+    engine
+        .fill_fields(FillRequest {
+            payment_id,
+            tab_id: TAB,
+            fields: &ref_fields(),
+            card: &card,
+        })
+        .await?;
+
+    // The capture only knows the *declared* fields; the recovered refs come
+    // from the engine's own record of what it typed (US-10, AGENTS.md rule 4).
+    engine
+        .capture_masked_result(payment_id, TAB, &ref_fields())
+        .await?;
+
+    let routes = fake.routes();
+    let shot_at = routes
+        .iter()
+        .position(|route| route == "GET /tabs/:id/screenshot")
+        .ok_or("no screenshot")?;
+    let masked: Vec<(usize, Value)> = fake
+        .requests()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, seen)| seen.route() == "POST /tabs/:id/type")
+        .filter(|(_, seen)| {
+            seen.body.get("text").and_then(Value::as_str) == Some("••••••••••••••••")
+        })
+        .map(|(index, seen)| (index, seen.body["ref"].clone()))
+        .collect();
+    for r#ref in ["e9", "e10"] {
+        assert!(
+            masked
+                .iter()
+                .any(|(index, target)| *index < shot_at && *target == json!(r#ref)),
+            "the recovered field {ref} is masked before the capture: {routes:?}"
+        );
+    }
+    // The mask is the select-all + placeholder pair, exactly like a declared
+    // ref field — keyboard mode appends, so select-all is what makes it replace.
+    let presses = fake.count_route("POST /tabs/:id/press");
+    assert_eq!(
+        presses,
+        3 + 2,
+        "one select-all per masked ref, declared and recovered: {routes:?}"
+    );
+
+    // The record is consumed: a second capture (or a containment) must not try
+    // to mask a ref whose field the provider may already have discarded.
+    let before = fake.count_route("POST /tabs/:id/type");
+    engine
+        .capture_masked_result(payment_id, TAB, &ref_fields())
+        .await?;
+    assert_eq!(
+        fake.count_route("POST /tabs/:id/type"),
+        before + 3,
+        "only the declared refs are masked a second time"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn snapshot_transport_failure_does_not_abort_the_fill() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    fake.set_fail_snapshot(true);
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    let card = card()?;
+
+    let outcome = engine
+        .fill_fields(FillRequest {
+            payment_id: PaymentId::new(),
+            tab_id: TAB,
+            fields: &ref_fields(),
+            card: &card,
+        })
+        .await;
+
+    assert!(
+        outcome.is_ok(),
+        "a snapshot that cannot be taken is not a fill failure"
+    );
+    assert_eq!(
+        fake.count_route("POST /tabs/:id/type"),
+        3,
+        "every declared field was typed exactly once: {:?}",
+        fake.routes()
+    );
+    assert_eq!(
+        fake.count_route("GET /tabs/:id/snapshot"),
+        2,
+        "the bound is respected: two attempts then give up"
     );
     Ok(())
 }

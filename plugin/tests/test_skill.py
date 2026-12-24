@@ -58,6 +58,18 @@ class SkillTextTest(unittest.TestCase):
         self.assertIn("leave the browser alone", self.text)
         self.assertIn("payment is open", self.text)
 
+    def test_skill_forbids_aria_snapshots_after_request_payment(self) -> None:
+        # ADR 0010 (second amendment): a progressive provider renders the
+        # formatted card number back into the accessibility tree as static
+        # text, so a post-fill snapshot would put a card value into the agent's
+        # context. The pause-tab-churn rule bans churn, not reads — this rule
+        # bans the read.
+        self.assertIn("Never take an aria snapshot", self.text)
+        self.assertIn("after calling `request_payment`", self.text)
+        self.assertIn("Snapshot once, before `request_payment`", self.text)
+        # The pre-request snapshot stays legal — it is how iframe refs are found.
+        self.assertIn("Take your aria snapshot immediately before calling", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

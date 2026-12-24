@@ -22,7 +22,8 @@ nothing more.
    checkout tab lives in the browser's per-session tab group, and when that
    group hits its tab limit the browser silently recycles the oldest tab — the
    broker's fill can lose the checkout tab underneath it while the human is
-   still deciding.
+   still deciding. This includes *reading* the page: see "Snapshot once, before
+   `request_payment` — never after" below.
 4. Report the outcome to the user in plain language, following the rules below.
 
 Terminal states are `succeeded`, `failed_no_charge`, `ambiguous`, `declined`,
@@ -76,9 +77,28 @@ Each field, and the submit button, takes **exactly one** of `selector` or
 snapshotted, so take a fresh snapshot immediately before calling
 `request_payment`, and do not re-render the page after it.
 
+## Snapshot once, before `request_payment` — never after
+
+Take your aria snapshot immediately before calling `request_payment`. That is
+the last read of the checkout tab you are allowed to make.
+
+**Never take an aria snapshot of the tab after calling `request_payment`,** and
+do not read the checkout page back in any other way while the payment is open —
+not while you wait, not after the state turns terminal, not "just to check".
+
+Why: progressive payment providers render the card number they were given back
+into the accessibility tree as static text (Square's single-card element emits
+the formatted card number as a `text` node once the field is filled). A
+snapshot taken after the broker fills the form therefore contains the card
+number — the one value you must never see, and one that would end up in your
+context. A snapshot taken before the request is safe: no card value has been
+typed yet.
+
 ## What you must not do
 - Never type, read back, or ask for a card number, expiry date, CVV, cardholder
   name or billing postcode. The broker owns those values.
+- Never snapshot the checkout tab after `request_payment` — see "Snapshot once,
+  before `request_payment` — never after".
 - Never pass a value into `fields` — entries are `{selector | ref,
   field_kind}`, and the plugin rejects anything else.
 - Never name a card for a payment: cards are registered by the operator, and

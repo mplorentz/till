@@ -45,7 +45,15 @@
 //! 7. **Playwright tracing is never enabled** by this client, and must stay
 //!    off for payment tabs: traces write fill values to disk in plaintext
 //!    (spike finding A).
-//! 8. **The broker runs under the agent's `userId`** (spike Q3): tabs are
+//! 8. **A11y snapshot text never leaves the fill path.** The postcode-recovery
+//!    pass is the only code that calls `GET /tabs/:id/snapshot`, through a
+//!    crate-private method; the aria tree renders input values verbatim and a
+//!    progressive provider renders the formatted PAN as static text, so the
+//!    text is parsed for refs and dropped — never logged, stored, returned to
+//!    the broker or persisted (ADR 0010 second amendment, AGENTS.md rule 1,
+//!    US-14). Ref-addressed fills and the recovery fill share one egress
+//!    (`/type`).
+//! 9. **The broker runs under the agent's `userId`** (spike Q3): tabs are
 //!    strictly `userId`-scoped with no transfer API and `userId` carries no
 //!    authentication. The residual DOM access during the fill→submit window is
 //!    the accepted ADR 0005 exposure, fixed only by upstream per-principal auth
@@ -61,8 +69,9 @@ pub mod client;
 pub mod config;
 pub mod fill;
 pub mod js;
+mod snapshot;
 
 pub use client::{CamofoxClient, CamofoxError, REQUEST_TIMEOUT};
 pub use config::{CamofoxConfig, ConfigError, DEFAULT_SESSION_KEY};
-pub use fill::{CamofoxFillEngine, SettleConfig};
+pub use fill::{CamofoxFillEngine, RecoveryConfig, SettleConfig};
 pub use js::DigitFreeExpression;

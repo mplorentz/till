@@ -6,11 +6,19 @@
 //! only implements each step, plus the three properties the port promises:
 //!
 //! 1. **Fill is one supervised pass over `/type`, never `evaluate`.**
-//!    [`CamofoxFillEngine::fill_fields`] walks the payment's fields once, in
-//!    order, and stops at the first failure. It never retries: a second pass
-//!    would be a second set of fill operations for one payment (ADR 0005
-//!    Decision 2.1). On camofox ≥ 1.16 each `tab:type` bus event carries a
-//!    length, not the text.
+//!    [`CamofoxFillEngine::fill_fields`] walks the payment's declared fields
+//!    once, in order, and stops at the first failure. It never retries: a
+//!    second pass would be a second set of fill operations for one payment
+//!    (ADR 0005 Decision 2.1). On camofox ≥ 1.16 each `tab:type` bus event
+//!    carries a length, not the text.
+//!
+//!    The one addition is the **postcode-recovery pass** (ADR 0010, second
+//!    amendment): a progressive provider mounts its billing-postcode input only
+//!    after the card number is typed, so when the agent declared no postcode
+//!    the engine takes its own snapshot afterwards, matches the field by
+//!    iframe section + accessible name, and types the vaulted postcode through
+//!    the same `/type` primitive. It is best-effort — a miss proceeds to the
+//!    submit click — and it never uses `evaluate`.
 //! 2. **Capture never precedes masking.** [`CamofoxPort::capture_masked_result`]
 //!    is the only method that returns pixels, and it clears the fields first
 //!    (US-10, AGENTS.md rule 4).
@@ -19,6 +27,8 @@
 //!
 //! `/wait` is never used anywhere in this crate (spike finding C).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use broker::{
@@ -28,7 +38,7 @@ use broker::{
 use tokio::time::{Instant, sleep};
 
 use crate::client::{CamofoxClient, CamofoxError};
-use crate::js;
+use crate::{js, snapshot};
 
 /// How long the page gets to settle after the submit click, and how often the
 /// probe runs. Bounded on the broker side because camofox's own `/wait` is
@@ -58,21 +68,61 @@ impl SettleConfig {
     }
 }
 
+/// How hard the postcode-recovery pass tries before giving up.
+///
+/// A progressive payment provider mounts its billing-postcode input only once
+/// the card number is complete, so the fill engine re-snapshots the tab after
+/// the declared pass. The default is the design's "one re-snapshot, short
+/// settle retry, then give up": two snapshots half a second apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryConfig {
+    /// Total snapshots allowed — the first, plus any re-snapshot.
+    pub attempts: u8,
+    /// How long to wait before a re-snapshot.
+    pub gap: Duration,
+}
+
+impl Default for RecoveryConfig {
+    fn default() -> Self {
+        Self {
+            attempts: 2,
+            gap: Duration::from_millis(500),
+        }
+    }
+}
+
+impl RecoveryConfig {
+    /// A configuration with an explicit attempt count and re-snapshot gap.
+    #[must_use]
+    pub fn new(attempts: u8, gap: Duration) -> Self {
+        Self { attempts, gap }
+    }
+}
+
 /// The production [`CamofoxPort`]: fills, submits, masks, captures and contains
 /// through a [`CamofoxClient`].
 #[derive(Debug, Clone)]
 pub struct CamofoxFillEngine {
     client: CamofoxClient,
     settle: SettleConfig,
+    recovery: RecoveryConfig,
+    /// The refs the recovery pass filled, per payment, so the mask pass can
+    /// cover fields the broker discovered for itself. `capture_masked_result`
+    /// only ever sees the agent's *declared* fields, so without this the
+    /// recovered postcode would be on screen in the result screenshot (US-10,
+    /// AGENTS.md rule 4). Cleared on capture and on containment.
+    recovered: Arc<Mutex<HashMap<PaymentId, Vec<String>>>>,
 }
 
 impl CamofoxFillEngine {
-    /// Wrap a client with the default settle bound.
+    /// Wrap a client with the default settle bound and recovery policy.
     #[must_use]
     pub fn new(client: CamofoxClient) -> Self {
         Self {
             client,
             settle: SettleConfig::default(),
+            recovery: RecoveryConfig::default(),
+            recovered: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -80,6 +130,13 @@ impl CamofoxFillEngine {
     #[must_use]
     pub fn with_settle(mut self, settle: SettleConfig) -> Self {
         self.settle = settle;
+        self
+    }
+
+    /// Replace the postcode-recovery policy (used by tests).
+    #[must_use]
+    pub fn with_recovery(mut self, recovery: RecoveryConfig) -> Self {
+        self.recovery = recovery;
         self
     }
 
@@ -172,6 +229,20 @@ impl CamofoxPort for CamofoxFillEngine {
                     .await
                     .map_err(port)?;
             }
+
+            // Progressive providers (Square's single-card element) mount the
+            // billing-postcode input only after a Luhn-valid PAN is typed, so
+            // the agent could not address it at request time. When the agent
+            // did not declare a postcode, recover it here — the declared pass
+            // above is what triggers the provider to mount the field.
+            let postcode_declared = request
+                .fields
+                .iter()
+                .any(|field| field.field_kind() == FieldKind::BillingPostcode);
+            if !postcode_declared {
+                self.recover_postcode(request.payment_id, request.tab_id, card.billing_postcode)
+                    .await;
+            }
             Ok(())
         })
     }
@@ -214,7 +285,7 @@ impl CamofoxPort for CamofoxFillEngine {
 
     fn capture_masked_result<'a>(
         &'a self,
-        _payment_id: PaymentId,
+        payment_id: PaymentId,
         tab_id: &'a str,
         fields: &'a [FieldSpec],
     ) -> BoxFuture<'a, Result<Vec<u8>, PortError>> {
@@ -242,12 +313,14 @@ impl CamofoxPort for CamofoxFillEngine {
             // replaces the selection instead of extending the digits. Both
             // steps are best-effort for the same reason as before.
             for r#ref in refs(fields) {
-                let target = FieldTarget::Ref(r#ref);
-                let _ = self.client.press(tab_id, MASK_SELECT_ALL).await;
-                let _ = self
-                    .client
-                    .type_into(tab_id, &target, MASK_PLACEHOLDER)
-                    .await;
+                self.mask_ref(tab_id, &r#ref).await;
+            }
+
+            // Fields the recovery pass filled are not in `fields` — the agent
+            // never declared them — so they are masked from the engine's own
+            // record of what it typed (ADR 0010 second amendment).
+            for r#ref in self.take_recovered(payment_id) {
+                self.mask_ref(tab_id, &r#ref).await;
             }
 
             self.client.screenshot(tab_id).await.map_err(port)
@@ -256,10 +329,15 @@ impl CamofoxPort for CamofoxFillEngine {
 
     fn navigate_to_blank<'a>(
         &'a self,
-        _payment_id: PaymentId,
+        payment_id: PaymentId,
         tab_id: &'a str,
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Box::pin(async move {
+            // A fill that dies after the recovery pass never reaches the
+            // capture, so containment is also where its recovered refs are
+            // forgotten (the entry would otherwise outlive the payment).
+            let _ = self.take_recovered(payment_id);
+
             // `/navigate` rejects `about:blank` (spike finding B), so
             // the blank-out is the one navigation that goes through `evaluate`.
             self.client
@@ -268,5 +346,94 @@ impl CamofoxPort for CamofoxFillEngine {
                 .map_err(port)?;
             Ok(())
         })
+    }
+}
+
+impl CamofoxFillEngine {
+    /// The postcode-recovery pass (ADR 0010 second amendment).
+    ///
+    /// *Never fails the fill.* A progressive form is filled by the declared
+    /// pass already; the postcode is opportunistic, and the submit click's own
+    /// validation is the judge — a match-miss proceeds to the click, exactly as
+    /// the design says.
+    ///
+    /// The snapshot is the only place a11y text enters the broker. It is parsed
+    /// and dropped here; only the refs the matcher returns are kept (and only
+    /// so the mask pass can cover them).
+    async fn recover_postcode(&self, payment_id: PaymentId, tab_id: &str, postcode: &str) {
+        for attempt in 0..self.recovery.attempts {
+            if attempt > 0 {
+                sleep(self.recovery.gap).await;
+            }
+            // The GET carries a userId and nothing else (digit-free request);
+            // its response is the tab's a11y text, which may render card
+            // digits — see `CamofoxClient::aria_snapshot`.
+            let snapshot = match self.client.aria_snapshot(tab_id).await {
+                Ok(snapshot) => snapshot,
+                // A tab mid-render can answer badly; try again until the bound.
+                Err(_) => continue,
+            };
+            let refs = snapshot::find_postcode_refs(&snapshot);
+            // Drop the a11y text the moment the refs are out of it: the broker
+            // never persists or logs it (AGENTS.md rule 1, US-14).
+            drop(snapshot);
+            if refs.is_empty() {
+                continue;
+            }
+
+            // Every iframe-scoped match gets the vaulted billing postcode —
+            // never a shipping postal (AVS checks the zip against the card, so
+            // a substituted shipping zip produces mismatch declines).
+            let mut filled = Vec::new();
+            for r#ref in refs {
+                let target = FieldTarget::Ref(r#ref.clone());
+                if self
+                    .client
+                    .type_into(tab_id, &target, postcode)
+                    .await
+                    .is_ok()
+                {
+                    filled.push(r#ref);
+                }
+                // A failed recovery `/type` is not fatal either: the remaining
+                // matches are still attempted and the click decides.
+            }
+            if !filled.is_empty() {
+                self.remember_recovered(payment_id, filled);
+            }
+            return;
+        }
+    }
+
+    /// Record the refs the recovery pass filled, so the mask pass can cover
+    /// them later in the same payment's lifecycle.
+    fn remember_recovered(&self, payment_id: PaymentId, refs: Vec<String>) {
+        if let Ok(mut recovered) = self.recovered.lock() {
+            recovered.insert(payment_id, refs);
+        }
+    }
+
+    /// Take (and forget) the recovered refs for one payment.
+    fn take_recovered(&self, payment_id: PaymentId) -> Vec<String> {
+        self.recovered
+            .lock()
+            .ok()
+            .and_then(|mut recovered| recovered.remove(&payment_id))
+            .unwrap_or_default()
+    }
+
+    /// Mask one ref-addressed field with the broker's placeholder.
+    ///
+    /// Keyboard mode appends rather than replaces, so select-all comes first —
+    /// otherwise the placeholder would extend the digits instead of replacing
+    /// them (ADR 0010 first amendment). Both steps are best-effort: after a
+    /// submit the provider has usually replaced its form.
+    async fn mask_ref(&self, tab_id: &str, r#ref: &str) {
+        let target = FieldTarget::Ref(r#ref.to_string());
+        let _ = self.client.press(tab_id, MASK_SELECT_ALL).await;
+        let _ = self
+            .client
+            .type_into(tab_id, &target, MASK_PLACEHOLDER)
+            .await;
     }
 }
