@@ -52,6 +52,36 @@ yourself. Only the user can decide to try again.
 No card field was filled and no submit click happened. Offer to restart the
 checkout from the event page, and do so only if the user says yes.
 
+### Rejected with a 400 — no payment exists, so nothing is at stake
+
+When `request_payment` is rejected (HTTP 400) the broker refused the request
+**before storing anything**: no payment was created, no approval was posted, the
+human never saw a button, and nothing was filled or submitted. Nothing to
+clean up, nothing to tell the user about money.
+
+The usual cause is that the tab you named is gone — the broker preflights it and
+its own wording for the refusal is **`tab not found — re-drive the checkout`**.
+A tab dies on its own after five minutes of inactivity (idle-reap), and any id
+that did not come from a live snapshot (a stale id from earlier in the session,
+or one you retyped) counts as gone too. The other 400s are yours to fix: a
+field with both or neither of `selector`/`ref`, a missing cart total, an empty
+`idempotency_key`.
+
+If the tab is the problem, recover by re-driving the checkout, not by reusing
+the dead id:
+
+1. Re-snapshot the browser and drive a fresh tab to the checkout-confirm
+   screen (a new tab, or the same page after a reload — whatever gives you a
+   live `tab_id`).
+2. Call `request_payment` again with that **new** `tab_id` and a **new**
+   `idempotency_key` — one `idempotency_key` per purchase *intent* is the rule,
+   and a request that was refused never became an intent.
+
+If you had already got a `payment_id` from an earlier call for this purchase,
+that older payment stays `pending_approval` until its hold expires (it will
+settle as `approval_timeout`, which is harmless — nothing was submitted). Do not
+wait on it and do not try to revive it.
+
 ### `declined` — hard stop
 
 Stop immediately. **Do not retry without an explicit new instruction from the

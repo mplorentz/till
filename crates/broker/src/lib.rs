@@ -43,7 +43,9 @@ pub mod wait;
 pub use artifacts::{ARTIFACTS_DIR_ENV_VAR, ArtifactKind, DEFAULT_ARTIFACTS_DIR, ScreenshotStore};
 pub use auth::{ApiKeys, AuthConfigError, AuthenticatedAgent};
 pub use crypto::{CardCipher, CardFields, CardRecord, CryptoError};
-pub use engine::{CreateOutcome, DecisionResult, EngineConfig, EngineError, PaymentEngine};
+pub use engine::{
+    CreateOutcome, DecisionResult, EngineConfig, EngineError, PaymentEngine, TAB_NOT_FOUND,
+};
 pub use http::{AppState, CreateResponse, router};
 pub use payment::{
     CardId, CardSummary, Cart, CartItem, FieldKind, FieldSpec, FieldTarget, InvalidCardId,

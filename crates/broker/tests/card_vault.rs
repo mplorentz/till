@@ -123,6 +123,12 @@ impl CamofoxPort for Driver {
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Box::pin(async { Ok(()) })
     }
+
+    /// Every tab exists: the request-time preflight (ADR 0012) is not what
+    /// this file is about, so it answers the happy path.
+    fn tab_exists<'a>(&'a self, _tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 impl DiscordPort for Driver {

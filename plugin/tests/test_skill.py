@@ -70,6 +70,22 @@ class SkillTextTest(unittest.TestCase):
         # The pre-request snapshot stays legal — it is how iframe refs are found.
         self.assertIn("Take your aria snapshot immediately before calling", self.text)
 
+    def test_skill_has_the_tab_not_found_recovery_rule(self) -> None:
+        # ADR 0012: the broker rejects a payment whose tab is already gone with
+        # a 400 before storing anything. The agent has to know that this is a
+        # dead tab (not a transient error) and how to recover: re-snapshot,
+        # re-drive the checkout, ask again under a NEW idempotency key — while
+        # the abandoned payment just times out harmlessly.
+        self.assertIn("tab not found", self.text)
+        self.assertIn("re-drive the checkout", self.text)
+        self.assertIn("before storing anything", self.text)
+        self.assertIn("no payment was created", self.text)
+        self.assertIn("Re-snapshot", self.text)
+        self.assertIn("drive a fresh tab to the checkout-confirm", self.text)
+        self.assertIn("new** `idempotency_key`", self.text)
+        self.assertIn("stays `pending_approval`", self.text)
+        self.assertIn("`approval_timeout`, which is harmless", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

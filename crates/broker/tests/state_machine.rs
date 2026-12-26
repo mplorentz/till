@@ -49,15 +49,48 @@ struct Driver {
     approval_captures: Mutex<Vec<PaymentId>>,
     blank_outs: Mutex<Vec<PaymentId>>,
     capture_png: Mutex<Vec<u8>>,
+    /// Every tab the request-time preflight asked about (ADR 0012), in order.
+    tab_checks: Mutex<Vec<String>>,
     fill_fails: AtomicBool,
     click_fails: AtomicBool,
     capture_fails: AtomicBool,
+    /// How `CamofoxPort::tab_exists` answers (ADR 0012).
+    tab_preflight: Mutex<TabPreflight>,
+}
+
+/// What the preflight says about a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum TabPreflight {
+    /// The tab is there — the happy path.
+    #[default]
+    Exists,
+    /// A well-formed listing without the id: the only rejecting answer.
+    Missing,
+    /// Camofox could not be asked at all: must never reject.
+    Unreachable,
 }
 
 impl Driver {
     fn fill_fails(mut self) -> Self {
         self.fill_fails = AtomicBool::new(true);
         self
+    }
+
+    fn tab_missing(mut self) -> Self {
+        self.tab_preflight = Mutex::new(TabPreflight::Missing);
+        self
+    }
+
+    fn tab_unreachable(mut self) -> Self {
+        self.tab_preflight = Mutex::new(TabPreflight::Unreachable);
+        self
+    }
+
+    /// Change the preflight's answer after the harness was built.
+    fn set_tab_preflight(&self, answer: TabPreflight) {
+        if let Ok(mut slot) = self.tab_preflight.lock() {
+            *slot = answer;
+        }
     }
 
     fn click_fails(mut self) -> Self {
@@ -136,6 +169,14 @@ impl Driver {
             .map(|ids| ids.contains(&payment_id))
             .unwrap_or_default()
     }
+
+    /// How many times the create path preflighted a tab (ADR 0012).
+    fn tab_checks(&self) -> usize {
+        self.tab_checks
+            .lock()
+            .map(|tabs| tabs.len())
+            .unwrap_or_default()
+    }
 }
 
 impl CamofoxPort for Driver {
@@ -196,6 +237,24 @@ impl CamofoxPort for Driver {
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Self::record(&self.blank_outs, payment_id);
         Box::pin(async { Ok(()) })
+    }
+
+    fn tab_exists<'a>(&'a self, tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>> {
+        if let Ok(mut tabs) = self.tab_checks.lock() {
+            tabs.push(tab_id.to_string());
+        }
+        let answer = self
+            .tab_preflight
+            .lock()
+            .map(|slot| *slot)
+            .unwrap_or_default();
+        Box::pin(async move {
+            match answer {
+                TabPreflight::Exists => Ok(true),
+                TabPreflight::Missing => Ok(false),
+                TabPreflight::Unreachable => Err(PortError),
+            }
+        })
     }
 }
 
@@ -457,6 +516,101 @@ async fn post_payments_creates_pending_approval() -> TestResult<()> {
     assert_eq!(body["state"], json!("pending_approval"));
     assert_eq!(body["created"], json!(true));
     assert_eq!(harness.driver.approvals(), 1, "the human must be asked");
+    assert_eq!(
+        harness.driver.tab_checks(),
+        1,
+        "ADR 0012: the create path preflights the tab exactly once"
+    );
+    Ok(())
+}
+
+/// ADR 0012: a tab camofox says is gone is refused **before** anything is
+/// persisted, so the human's one Approve click is never spent on a payment that
+/// could not be filled.
+#[tokio::test]
+async fn create_payment_rejects_a_payment_whose_tab_is_gone() -> TestResult<()> {
+    let harness = Harness::new(
+        "tab-gone",
+        Arc::new(Driver::default().tab_missing()),
+        EngineConfig::default(),
+    )?;
+
+    let (status, body) = harness.post(API_KEY, &request("gone-key")).await?;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert_eq!(body["error"]["code"], json!("invalid_request"));
+    assert_eq!(
+        body["error"]["message"],
+        json!(broker::TAB_NOT_FOUND),
+        "a static message, never an echo of agent text"
+    );
+    assert_eq!(harness.driver.tab_checks(), 1);
+    assert_eq!(
+        harness.driver.approvals(),
+        0,
+        "no approval may be posted for a payment that cannot be filled"
+    );
+    assert!(
+        harness
+            .engine
+            .store()
+            .find_by_idempotency_key(AGENT, "gone-key")?
+            .is_none(),
+        "nothing is persisted, so the key is still free for the retry"
+    );
+    Ok(())
+}
+
+/// ADR 0012: the preflight must **never** brick payment creation. A camofox
+/// that cannot be asked is not a "no": creation proceeds exactly as before and
+/// the fill-time failure semantics stand.
+#[tokio::test]
+async fn create_payment_proceeds_when_the_tab_preflight_cannot_reach_camofox() -> TestResult<()> {
+    let harness = Harness::new(
+        "tab-unreachable",
+        Arc::new(Driver::default().tab_unreachable()),
+        EngineConfig::default(),
+    )?;
+
+    let (status, body) = harness.post(API_KEY, &request("blip-key")).await?;
+
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    assert_eq!(body["state"], json!("pending_approval"));
+    assert_eq!(body["created"], json!(true));
+    assert_eq!(harness.driver.tab_checks(), 1);
+    assert_eq!(harness.driver.approvals(), 1, "the human is still asked");
+    Ok(())
+}
+
+/// ADR 0012: a replay of an accepted request keeps answering with the original
+/// payment even if its tab has died since. The preflight is skipped on the
+/// dedupe fast path, so US-13 idempotency is not turned into a 400.
+#[tokio::test]
+async fn idempotent_replay_skips_the_tab_preflight() -> TestResult<()> {
+    let harness = Harness::new(
+        "dedupe-preflight",
+        Arc::new(Driver::default()),
+        EngineConfig::default(),
+    )?;
+
+    let (first_status, first) = harness.post(API_KEY, &request("replay-key")).await?;
+    assert_eq!(first_status, StatusCode::CREATED);
+
+    // The tab dies while the payment is open; the replay must not notice.
+    harness.driver.set_tab_preflight(TabPreflight::Missing);
+    let (second_status, second) = harness.post(API_KEY, &request("replay-key")).await?;
+
+    assert_eq!(second_status, StatusCode::OK, "body: {second}");
+    assert_eq!(second["created"], json!(false));
+    assert_eq!(
+        second["payment_id"], first["payment_id"],
+        "US-13: the replay still answers with the original payment"
+    );
+    assert_eq!(
+        harness.driver.tab_checks(),
+        1,
+        "only the creating POST preflights"
+    );
     Ok(())
 }
 

@@ -149,6 +149,13 @@ impl CamofoxPort for Driver {
         self.record(Call::Contain);
         Box::pin(async { Ok(()) })
     }
+
+    /// Every tab exists: the request-time preflight (ADR 0012) is exercised in
+    /// `state_machine.rs`; here it must simply not interfere with the pipeline
+    /// ordering this file asserts.
+    fn tab_exists<'a>(&'a self, _tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 impl DiscordPort for Driver {

@@ -144,6 +144,14 @@ Returns `payment_id` synchronously. Broker immediately captures a
 screenshot and posts the approval request to its configured Discord
 destination.
 
+The broker preflights the tab against Camofox before storing anything
+(ADR 0012): if `tab_id` is positively gone (idle-reaped, or a wrong id) the
+call fails with HTTP 400 and the static message `tab not found — re-drive the
+checkout`, and no payment is created — the agent re-snapshots, re-drives the
+checkout and asks again under a new idempotency intent. A preflight that
+cannot reach Camofox does **not** reject; creation proceeds and the
+fill-time failure semantics stand.
+
 ### `wait_for_payment(payment_id, timeout_seconds) -> status`
 
 Long-polls the broker. Returns when the state changes or

@@ -25,6 +25,10 @@
 //! 3. **Containment is `about:blank` via `evaluate`**, because `/navigate`
 //!    rejects it (spike finding B).
 //!
+//! The request-time tab preflight ([`CamofoxPort::tab_exists`], ADR 0012) is
+//! one extra digit-free `GET /tabs` on the create path — it is validation, not
+//! part of the fill, and it never fills, clicks or captures anything.
+//!
 //! `/wait` is never used anywhere in this crate (spike finding C).
 
 use std::collections::HashMap;
@@ -345,6 +349,17 @@ impl CamofoxPort for CamofoxFillEngine {
                 .await
                 .map_err(port)?;
             Ok(())
+        })
+    }
+
+    fn tab_exists<'a>(&'a self, tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>> {
+        Box::pin(async move {
+            // `GET /tabs?userId=` is the spike's re-verify primitive (ADR 0012).
+            // A listing we cannot read is an `Err` — "could not tell" — never
+            // `Ok(false)`: only a listing this client understood may reject a
+            // payment, because a camofox blip must not brick creation.
+            let tabs = self.client.list_tabs().await.map_err(port)?;
+            Ok(tabs.iter().any(|existing| existing == tab_id))
         })
     }
 }
