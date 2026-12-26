@@ -149,6 +149,31 @@ pub trait CamofoxPort: Send + Sync + fmt::Debug {
         payment_id: PaymentId,
         tab_id: &'a str,
     ) -> BoxFuture<'a, Result<(), PortError>>;
+
+    /// Does `tab_id` still exist for this broker's user? — the **request-time
+    /// preflight** (ADR 0012).
+    ///
+    /// Asks camofox for its tab listing (`GET /tabs?userId=`, the spike's
+    /// re-verify primitive) and matches `tab_id` against it. The request is
+    /// digit-free: it carries a `userId` and nothing else.
+    ///
+    /// The three answers are distinct on purpose, and the distinction is the
+    /// design rather than an implementation detail:
+    ///
+    /// * `Ok(true)` — the tab is there; creation proceeds.
+    /// * `Ok(false)` — **positively** not found (a well-formed listing without
+    ///   the id). This is the *only* answer that may reject a request, and it
+    ///   is a real rejection: the tab is gone (idle-reaped, or the agent
+    ///   sent the wrong id), so no payment for it can ever be filled.
+    /// * `Err(PortError)` — we could not tell: transport failure, a non-2xx, or
+    ///   an unreadable body. This **must not** reject anything; the caller
+    ///   proceeds and the fill-time failure semantics stand as before. A
+    ///   camofox blip must never brick payment creation.
+    ///
+    /// [`PortError`] carries no payload, so "could not tell" cannot ride the
+    /// error type — it rides this `bool`, which is why `Ok(false)` may only be
+    /// returned for a listing this port actually understood.
+    fn tab_exists<'a>(&'a self, tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>>;
 }
 
 /// The approval message the gateway must post (spec §6, US-6, ADR 0007). Cart,

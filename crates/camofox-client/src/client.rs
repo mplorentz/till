@@ -1,4 +1,4 @@
-//! Typed client for the Camofox browser REST API (`POST /tabs`,
+//! Typed client for the Camofox browser REST API (`POST /tabs`, `GET /tabs`,
 //! `/type`, `/click`, `/evaluate`, `/navigate`, `/screenshot`; per-userId).
 //!
 //! Endpoint shapes were measured against a live instance in the Phase-0 spike
@@ -216,6 +216,37 @@ impl CamofoxClient {
         value.get("result").cloned().ok_or(CamofoxError::Response)
     }
 
+    /// `GET /tabs` — the tab ids this `userId` currently owns (ADR 0012).
+    ///
+    /// The broker's request-time preflight uses this to answer "does this tab
+    /// still exist?" before persisting a payment. The spike measured the shape
+    /// (`docs/findings/camofox-spike.md`: `{"running":true,"tabs":[...]}`,
+    /// scoped by `userId` — an unscoped or foreign listing is `[]`) and that a
+    /// listing entry carries `tabId` (a few builds say `tab_id`, so both are
+    /// accepted, as for [`CamofoxClient::create_tab`]).
+    ///
+    /// The request is digit-free — it carries a `userId` and nothing else — and
+    /// the response is tab ids and urls, so this can be a plain public call.
+    ///
+    /// # Errors
+    ///
+    /// [`CamofoxError`] if the request fails, is refused, or the listing is not
+    /// the shape this client understands. An unreadable listing is an error
+    /// rather than an empty list on purpose: the caller treats an error as
+    /// "could not tell" (and proceeds), while an empty list would read as
+    /// "positively not found" (and reject the payment).
+    pub async fn list_tabs(&self) -> Result<Vec<String>, CamofoxError> {
+        let response = self
+            .http
+            .get(self.endpoint("/tabs"))
+            .query(&[("userId", self.config.user_id())])
+            .send()
+            .await
+            .map_err(|_| CamofoxError::Transport)?;
+        let value = self.success_json(response).await?;
+        extract_tab_ids(&value).ok_or(CamofoxError::Response)
+    }
+
     /// `GET /tabs/:id/snapshot` — the tab's accessibility snapshot, as text.
     ///
     /// This is the one call that reads the aria tree the agent reads, and the
@@ -398,19 +429,45 @@ impl CamofoxClient {
 /// The spike's transcript shows `tabId`; a couple of camofox builds answer with
 /// `tab_id`, so both are accepted rather than pinning one spelling.
 fn extract_tab_id(value: &Value) -> Option<String> {
+    tab_id_of(value).filter(|tab_id| !tab_id.is_empty())
+}
+
+/// The `tabId`/`tab_id` of one value, if it has one.
+fn tab_id_of(value: &Value) -> Option<String> {
     value
         .get("tabId")
         .or_else(|| value.get("tab_id"))
         .and_then(Value::as_str)
-        .filter(|tab_id| !tab_id.is_empty())
         .map(str::to_string)
+}
+
+/// Pull every tab id out of a `GET /tabs` body.
+///
+/// `None` means "this is not a listing I understand" — no `tabs` array, or an
+/// entry with no id in either spelling. That is deliberately *not* an empty
+/// list: the caller must be able to tell "could not tell" (proceed with
+/// creation) from "positively not found" (reject), and only the latter may
+/// become a 400 (ADR 0012). Entries may be bare id strings or objects.
+fn extract_tab_ids(value: &Value) -> Option<Vec<String>> {
+    let tabs = value.get("tabs")?.as_array()?;
+    let mut ids = Vec::with_capacity(tabs.len());
+    for tab in tabs {
+        let id = match tab {
+            Value::String(id) => id.clone(),
+            other => tab_id_of(other)?,
+        };
+        if !id.is_empty() {
+            ids.push(id);
+        }
+    }
+    Some(ids)
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::extract_tab_id;
+    use super::{extract_tab_id, extract_tab_ids};
 
     #[test]
     fn tab_id_is_read_from_either_spelling() {
@@ -424,5 +481,40 @@ mod tests {
         );
         assert_eq!(extract_tab_id(&json!({"ok": true})), None);
         assert_eq!(extract_tab_id(&json!({"tabId": ""})), None);
+    }
+
+    #[test]
+    fn listing_ids_are_read_from_either_spelling() {
+        let listing = json!({
+            "running": true,
+            "tabs": [
+                {"tabId": "abc", "url": "https://example.test"},
+                {"tab_id": "def"},
+                "ghi",
+            ],
+        });
+        assert_eq!(
+            extract_tab_ids(&listing),
+            Some(vec![
+                "abc".to_string(),
+                "def".to_string(),
+                "ghi".to_string()
+            ])
+        );
+        // An empty listing is a real answer: this user owns no tabs.
+        assert_eq!(
+            extract_tab_ids(&json!({"running": true, "tabs": []})),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn an_unreadable_listing_is_none_not_empty() {
+        // No `tabs` array at all, or an entry with no id: the caller must be
+        // able to call this "could not tell" rather than "not found", so that
+        // a shape change upstream can never start rejecting payments.
+        assert_eq!(extract_tab_ids(&json!({"running": true})), None);
+        assert_eq!(extract_tab_ids(&json!({"tabs": "nope"})), None);
+        assert_eq!(extract_tab_ids(&json!({"tabs": [{"url": "x"}]})), None);
     }
 }

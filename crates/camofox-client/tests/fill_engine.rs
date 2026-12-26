@@ -73,6 +73,11 @@ struct Fake {
     /// of this fixture must mirror the broker-side rule that a11y text is never
     /// stored (AGENTS.md rule 1, US-14).
     snapshots: Mutex<Vec<String>>,
+    /// Tab ids served by `GET /tabs` — the request-time preflight's listing
+    /// (ADR 0012).
+    tabs: Mutex<Vec<String>>,
+    /// Whether `GET /tabs` should fail (500): the "could not tell" case.
+    fail_tabs: Mutex<bool>,
 }
 
 impl Fake {
@@ -127,6 +132,18 @@ impl Fake {
         }
     }
 
+    fn set_tabs(&self, tabs: Vec<String>) {
+        if let Ok(mut slot) = self.tabs.lock() {
+            *slot = tabs;
+        }
+    }
+
+    fn set_fail_tabs(&self, fail: bool) {
+        if let Ok(mut slot) = self.fail_tabs.lock() {
+            *slot = fail;
+        }
+    }
+
     fn next_snapshot(&self) -> String {
         let mut snapshots = match self.snapshots.lock() {
             Ok(snapshots) => snapshots,
@@ -161,7 +178,7 @@ impl Fake {
 async fn start(fake: Arc<Fake>) -> TestResult<String> {
     let app = Router::new()
         .route("/", get(|| async { Json(json!({"ok": true})) }))
-        .route("/tabs", post(create_tab))
+        .route("/tabs", post(create_tab).get(list_tabs))
         .route("/tabs/{tab}/type", post(type_into))
         .route("/tabs/{tab}/evaluate", post(evaluate))
         .route("/tabs/{tab}/click", post(click))
@@ -182,6 +199,29 @@ async fn start(fake: Arc<Fake>) -> TestResult<String> {
 async fn create_tab(State(fake): State<Arc<Fake>>, Json(body): Json<Value>) -> Response {
     fake.record("POST", "/tabs".to_string(), body);
     Json(json!({ "ok": true, "tabId": "11111111-1111-1111-1111-111111111111" })).into_response()
+}
+
+/// `GET /tabs?userId=` — the listing the request-time preflight matches on
+/// (ADR 0012). Served in the measured shape: `{"running":true,"tabs":[…]}`.
+async fn list_tabs(
+    State(fake): State<Arc<Fake>>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    fake.record("GET", "/tabs".to_string(), json!({ "query": query }));
+    let fail = fake.fail_tabs.lock().map(|flag| *flag).unwrap_or(false);
+    if fail {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let tabs: Vec<Value> = fake
+        .tabs
+        .lock()
+        .map(|tabs| {
+            tabs.iter()
+                .map(|id| json!({ "tabId": id, "url": "about:blank" }))
+                .collect()
+        })
+        .unwrap_or_default();
+    Json(json!({ "running": true, "tabs": tabs })).into_response()
 }
 
 async fn type_into(
@@ -1404,5 +1444,80 @@ async fn snapshot_transport_failure_does_not_abort_the_fill() -> TestResult<()> 
         2,
         "the bound is respected: two attempts then give up"
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The request-time tab preflight (ADR 0012)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn tab_exists_matches_the_id_in_the_listing() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+
+    fake.set_tabs(vec![TAB.to_string()]);
+    assert!(engine.tab_exists(TAB).await?, "a tab in the listing exists");
+
+    fake.set_tabs(vec!["22222222-2222-2222-2222-222222222222".to_string()]);
+    assert!(
+        !engine.tab_exists(TAB).await?,
+        "a well-formed listing without the id is a positive not-found"
+    );
+
+    fake.set_tabs(Vec::new());
+    assert!(
+        !engine.tab_exists(TAB).await?,
+        "an empty listing (idle-reaped tab) is a positive not-found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tab_exists_sends_the_configured_user_id() -> TestResult<()> {
+    let fake = Arc::new(Fake::default());
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    fake.set_tabs(vec![TAB.to_string()]);
+
+    engine.tab_exists(TAB).await?;
+
+    // The listing is scoped by userId (spike: an unscoped listing is empty), so
+    // getting this wrong would report every tab as missing.
+    assert_eq!(
+        fake.count_route("GET /tabs"),
+        1,
+        "one listing call per preflight: {:?}",
+        fake.routes()
+    );
+    let seen = fake
+        .requests()
+        .into_iter()
+        .find(|seen| seen.route() == "GET /tabs")
+        .ok_or("no GET /tabs on the wire")?;
+    assert_eq!(
+        seen.body["query"]["userId"],
+        json!("jamie"),
+        "the preflight asks about the broker's own user: {:?}",
+        seen.body
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_listing_is_an_error_not_a_rejection() -> TestResult<()> {
+    // ADR 0012: only a listing this client understood may become a 400. A
+    // camofox blip has to surface as an error (which the engine proceeds
+    // through), never as `Ok(false)`.
+    let fake = Arc::new(Fake::default());
+    let (engine, _client) = engine(&start(Arc::clone(&fake)).await?)?;
+    fake.set_fail_tabs(true);
+
+    let outcome = engine.tab_exists(TAB).await;
+
+    assert!(
+        outcome.is_err(),
+        "a 500 from the listing is \"could not tell\", not \"not found\""
+    );
+    assert_eq!(fake.count_route("GET /tabs"), 1, "no retry on the wire");
     Ok(())
 }

@@ -222,6 +222,13 @@ impl CamofoxPort for ParkedClickCamofox {
     ) -> BoxFuture<'a, Result<(), PortError>> {
         self.inner.navigate_to_blank(payment_id, tab_id)
     }
+
+    /// Delegated like every other call: the preflight must go to the real
+    /// client so the live suite exercises `GET /tabs` against a live camofox
+    /// (ADR 0012).
+    fn tab_exists<'a>(&'a self, tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>> {
+        self.inner.tab_exists(tab_id)
+    }
 }
 
 // ---------------------------------------------------------------------------

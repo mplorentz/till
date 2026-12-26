@@ -24,6 +24,9 @@
 //!   sent speculatively (AGENTS.md rule 7).
 //! * Decryption happens once, in this fill path, and the plaintext is dropped
 //!   as soon as the Camofox fill call returns (ADR 0002).
+//! * The create path preflights the tab's existence (ADR 0012). Only a
+//!   positive not-found rejects; a preflight that cannot reach Camofox
+//!   proceeds, so the request-time check can never brick payment creation.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +45,14 @@ use crate::wait::WaitRegistry;
 /// Camofox reaps an idle tab after 5 minutes, so a longer approval TTL would
 /// approve a payment whose tab is already gone (ADR 0004).
 pub const TAB_INACTIVITY_SECONDS: u64 = 300;
+
+/// The static rejection for a payment whose tab is already gone (ADR 0012).
+///
+/// Fixed text, never built from anything the agent sent: the agent's own
+/// strings are not echoed into an error (AGENTS.md rule 1). It tells the agent
+/// what to do — re-drive the checkout and ask again — rather than what the
+/// broker saw.
+pub const TAB_NOT_FOUND: &str = "tab not found — re-drive the checkout";
 
 /// Engine tuning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,10 +198,17 @@ impl PaymentEngine {
     /// Create a payment, or return the one this idempotency key already owns
     /// (US-13).
     ///
+    /// Before anything is persisted, the tab named by the request is
+    /// preflighted against camofox ([`CamofoxPort::tab_exists`], ADR 0012). A
+    /// tab that is positively gone is rejected with a static 400 so the
+    /// human's single Approve click is not spent on a payment that could never
+    /// be filled; a preflight that cannot reach camofox is **not** a
+    /// rejection, because a blip must never brick payment creation.
+    ///
     /// # Errors
     ///
-    /// [`EngineError::Invalid`] for an unusable request, [`EngineError::Store`]
-    /// for persistence failures.
+    /// [`EngineError::Invalid`] for an unusable request (including a tab that
+    /// no longer exists), [`EngineError::Store`] for persistence failures.
     pub async fn create_payment(
         &self,
         agent_id: &str,
@@ -214,6 +232,20 @@ impl PaymentEngine {
                 payment_id: existing,
                 created: false,
             });
+        }
+
+        // ADR 0012: a payment whose tab is already gone can never be filled,
+        // so it is refused now rather than after the human has spent their one
+        // Approve click on it. Deliberately after the
+        // idempotency fast path — a replay of an accepted request must keep
+        // answering with the original id, not turn into a fresh 400 — and
+        // deliberately fail-open: only a *positive* not-found rejects, so a
+        // camofox blip leaves today's fill-time failure semantics untouched.
+        if matches!(
+            self.inner.camofox.tab_exists(&request.tab_id).await,
+            Ok(false)
+        ) {
+            return Err(EngineError::Invalid(TAB_NOT_FOUND));
         }
 
         let deadline = now_unix() + self.inner.config.approval_ttl_seconds();

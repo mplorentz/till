@@ -179,6 +179,12 @@ impl CamofoxPort for CamofoxDriver {
     ) -> BoxFuture<'a, Result<(), PortError>> {
         Box::pin(async { Ok(()) })
     }
+
+    /// Every tab exists: the gateway never reasons about the request-time
+    /// preflight (ADR 0012), it just needs a `CamofoxPort` that compiles.
+    fn tab_exists<'a>(&'a self, _tab_id: &'a str) -> BoxFuture<'a, Result<bool, PortError>> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 /// The broker's Discord port for engine-driven tests: the gateway itself is
